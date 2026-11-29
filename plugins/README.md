@@ -27,6 +27,49 @@ per-episode 14841 / 74 / 30 N servo was removed: replaying the recorded 019cd8ca
 the delay. open_cap keeps its portable's solver options (Euler / elliptic /
 impratio 10).
 
+### Suggestion: use this real-data-fitted gripper for ALL abc-rigor tasks
+
+The stock abc-rigor linear gripper (one-model `YamGripperCfg`: kp 400 / kv 14, no force cap, no delay) has never
+been checked against real data. We recommend that every abc-rigor linear-gripper task use the setup the plugins use
+here (`abc_hw.GRIP_*`: kp 5000 N/m, kv 50 N s/m, 40 N force cap, 2-frame / 66.7 ms command delay). It is not
+switched on globally in this PR, because doing so changes every existing task. The follow-up is to change the
+`YamGripperCfg` defaults (or pass `gripper_cfg` through `environment_factory`), and to add the command delay in
+`abc_sim/env.py` `_step_single`, before the physics substeps, reusing `abc_hw.GripperDelay` and
+`abc_hw.set_gripper_servo`.
+
+How the values were fitted:
+- **Data.** 240 real fleet episodes covering 60 different tasks (YAM bimanual, xdof embodiment-aligned set). That is
+  464 gripper tracks: 228 left, 236 right. A track is one arm's gripper over one episode; arms whose command never
+  moves are skipped.
+- **Scenario: free space only.** An isolated copy of the abc linear finger model is driven with the recorded leader
+  command (30 Hz zero-order hold, ctrl = cmd x 0.0475, dt 0.002). Its finger position is compared with the recorded
+  follower width. Holding frames are excluded: a frame counts as holding when the command is >= 2.4 mm more closed
+  than the measured jaw and the jaw is not moving, and a 15-frame margin is added after each such stretch. Only
+  frames where the jaw moves are scored.
+- **Delay.** Shifting the command to best match the measured jaw gives 2 frames on 347 tracks, 1 frame on 117 and
+  0 on none. Hence the 2-frame delay.
+- **Free-space width error.** Median over the 464 tracks:
+
+  | gripper setup | width error |
+  |---|---|
+  | **5000 / 50 / 40 N + 2-frame delay (ours)** | **0.52 mm** |
+  | per-episode portable servo 14841 / 74 / 30 N + delay | 0.61 mm |
+  | stock abc 400 / 14 | 0.81 mm |
+  | ours without the delay | 1.95 mm |
+  | 100 / 10 (old package) | 2.53 mm |
+
+  Ours is also the best setup on 60/60 tasks by per-task median (0.50 mm vs 0.76 mm stock).
+- **Holding: not identifiable from free-space data.** Squeeze force can't be read from free-space proprio. While
+  holding, the real command closes about 4.7 mm (median) past the measured width. The kp 5000 servo with the 40 N cap
+  comes from replaying the real bread-and-tongs episodes, where the gripper holds the tongs: this servo keeps the tongs
+  in hand and the stock 400/14 drops them (cd198 replay A/B). For open_cap, replaying the recorded 019cd8ca jar
+  episode with this servo vs the portable's own one gives the same arm error (0.0088 rad), the same width error and
+  the same lid outcome.
+- **Refit when the controller changes.** Real deployment will move to a compliant controller with a force upper bound
+  and a visible gap between commanded and measured width. Refit kp / force cap / delay the same way from that
+  controller's command-vs-state logs (free-space frames for kp and delay; holding frames for the force cap). Then
+  change `abc_hw.GRIP_*` in one place, and every plugin task picks the new values up.
+
 `tongs_pick_place` (`abc_tongs_tasks/recep.py`: `TongPickPlaceEnv`, `TongPPEval`, `TongPickPlaceTask`) is the one
 tongs task. Each seed draws:
 - a destination: a deformable real2sim paper bag (flex, p 0.5), a tray (p 0.25) or a scanned bowl (p 0.25);
