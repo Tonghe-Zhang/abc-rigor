@@ -84,6 +84,35 @@ tongs is a failure (`distractor*_picked_wrong_object`, -0.5), and so is any robo
 task_kwargs `dest` ("bag" / "tray" / "bowl") and `n_targets` pin the draw. `tongs_bread_bag` has been removed:
 it is the bag / bread case of this task.
 
+### Fast mode (`fast`): ~50x faster tongs physics, slightly weaker holds
+
+By default the tongs tip heads are calibrated silicone tet-flex bodies (441 vertices each), and the bag is a shell
+flex. They make one 2 ms physics step cost 34-53 ms on one CPU thread, against 0.1-0.3 ms for stock abc-rigor tasks.
+Fast mode simplifies them:
+- `task_kwargs fast=True`: each flex head becomes one rigid mesh geom (`abc_tongs_tasks/fast.py`
+  `rigidify_heads`). The geom keeps the same surface, the same total mass (sum of the vertex bodies) and the same
+  fitted contact parameters. The flex bag becomes the pack's rigid box bag.
+- `fast="heads"`: rigid heads only; the flex bag is kept.
+- Or set the env `ABC_TONGS_FAST=1` (or `heads`), so deploy-anything, sky yamls and any CLI can switch it on without
+  task_kwargs plumbing. task_kwargs `fast` wins over the env.
+
+Measured (CPU, 1 env, mujoco 4.0.1, `e2e/fast.py`):
+
+| config | ms per env step | build + reset | nv |
+|---|---|---|---|
+| default (flex heads + flex bag) | 34-53 | ~60 s | ~3000 |
+| `fast="heads"`, bag | 13-18 | 11-25 s | ~720 |
+| `fast=True`, bag / tray / bowl | 0.4-1.1 | 5-10 s | 54-78 |
+
+What you give up (replay of the real bread episode cd198, only the heads swapped): the tongs in-hand pose is
+unchanged (tongs angle p50 57.0 vs 57.1 deg, roll within 0.6 deg). Both runs bag bread 3. Bread 4 hangs 15-25 mm lower
+in the rigid tongs (start grip force 2.3 vs 8.2 N), catches the bag rim and is not bagged: 0/2 runs rigid, 3/3 flex.
+Softer rigid-head contact (solref 0.01-0.04) didn't help, and grasps were lost at 0.02 and above, so the fitted
+contact is kept. The rigid box bag also doesn't crumple or drag.
+
+**Use `fast=True` for RL training and quick iteration; use the default for final evaluation numbers.**
+Video: `/k8s-nfs/personal/guanyas/tonghez/evals_aligned_20261127/fast_mode/cd198_rigidheads_FAST1.mp4` (on the LL NFS).
+
 `e2e/policy_eval.py` runs a policy server against a task and writes `episodes.jsonl` and H.264 videos.
 
 ### open_cap targets
