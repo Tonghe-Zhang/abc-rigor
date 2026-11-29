@@ -374,28 +374,51 @@ def classes():
                 return x, y, yaw
             raise RuntimeError("pick_place: no feasible receptacle pose")
 
+        @staticmethod
+        def _object_footprint(c):
+            """Enclosing collision quad in the recorded resting frame, relative to the placed centre."""
+            with np.load(c["path"]) as obj:
+                points = PE.col_points(obj) @ PE.q2m(obj["rest_quat"]).T
+            points = points[:, :2] - c["c_xy"]
+            areas, quads = [], []
+            # The catalogue measures horizontal width on this same orientation grid.
+            for angle in np.deg2rad(np.arange(0, 180, 2)):
+                cosine, sine = np.cos(angle), np.sin(angle)
+                projected = points @ np.array([[cosine, sine], [-sine, cosine]])
+                lower, upper = projected.min(0), projected.max(0)
+                areas.append(np.prod(upper - lower))
+                quads.append(BE3._corners((lower[0], upper[0], lower[1], upper[1]), 0, 0, -angle))
+            return quads[int(np.argmin(areas))]
+
         def _place_objs(self, K):
-            """discs: every target required (restart otherwise), then up to n_dis distractors best-effort"""
+            """Yaw-aware collision bounds; require every target, then place up to n_dis distractors."""
             R, rng = OBJ_REGION, self._RR["poses"]
+            footprints = {}
             for _ in range(R["restarts"]):
-                out, ok, nd = [], True, 0
+                out, occupied, ok, nd = [], [], True, 0
                 for j, c in enumerate(self._tpool + self._dpool):
                     tgt = j < len(self._tpool)
                     if not tgt and nd >= self.n_dis:
                         break
                     r = c["r_xy"]
+                    if c["name"] not in footprints:
+                        footprints[c["name"]] = self._object_footprint(c)
                     for _ in range(R["tries"]):
                         x, y = float(rng.uniform(*R["x"])), float(rng.uniform(*R["y"]))
-                        if x - r < R["x"][0] or x + r > R["x"][1] or y - r < R["y"][0] or y + r > R["y"][1]:
+                        yaw = float(rng.uniform(-np.pi, np.pi))
+                        cosine, sine = np.cos(yaw), np.sin(yaw)
+                        Q = footprints[c["name"]] @ np.array([[cosine, sine], [-sine, cosine]]) + [x, y]
+                        if (Q[:, 0].min() < R["x"][0] or Q[:, 0].max() > R["x"][1]
+                                or Q[:, 1].min() < R["y"][0] or Q[:, 1].max() > R["y"][1]):
                             continue
                         db = [float(np.hypot(x - bx, y - by)) for bx, by in BE3.ARM_BASES]
                         if min(db) - r < R["base_clear"] or min(db) > R["reach"]:
                             continue
-                        if any(BE3._overlap(BE3._corners((-r, r, -r, r), x, y, 0.0), Q, mg) for Q, mg in K):
+                        if any(BE3._overlap(Q, P, mg) for P, mg in K):
                             continue
-                        if any(np.hypot(x - p[0], y - p[1]) < r + q["r_xy"] + R["gap"] for q, p, _ in out):
+                        if any(BE3._overlap(Q, P, R["gap"]) for P in occupied):
                             continue
-                        out.append((c, (x, y), float(rng.uniform(-np.pi, np.pi)))); nd += (not tgt); break
+                        out.append((c, (x, y), yaw)); occupied.append(Q); nd += (not tgt); break
                     else:
                         if tgt:
                             ok = False; break
