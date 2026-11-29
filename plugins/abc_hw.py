@@ -325,14 +325,10 @@ def standardize(spec: mujoco.MjSpec, ref_path: str | None = None) -> mujoco.MjSp
 
 
 # ---------------------------------------------------------------------------------------------------- gripper
-# Real YAM linear gripper, identified 2026-11-28 on 240 fleet episodes / 60 tasks / 464 gripper tracks (recorded
-# leader command vs follower width, free-air frames): the follower jaw trails the command by a pure transport delay
-# of 1-2 frames at 30 Hz (best-shift histogram 0:0, 1:117, 2:347) and otherwise tracks it stiffly.  A kp 5000 / kv 50 /
-# 40 N position servo + 2-frame (66.7 ms) delay fits it to 0.50 mm (per-task median; p90 0.97 mm) and beats the stock
-# abc servo (kp 400 / kv 14, no delay: 0.76 mm, p90 2.13) on 60/60 tasks; without the delay the stiff servo leads the
-# real jaw (1.88 mm).  Squeeze force is not identifiable from free-air proprio (the stiff servo holds the tongs; the
-# stock one drops them, cd198 A/B).
-GRIP_KP, GRIP_KV, GRIP_FORCE = 5000.0, 50.0, 40.0
+# YAM fleet free-air tracking identifies kp 5000 / kv 50 and a two-frame transport delay at 30 Hz.
+# Squeeze force is not identifiable from that tracking fit. Each unit-gear actuator drives two 1:1 coupled
+# fingers: a 100 N actuator cap corresponds to the requested i2rt 50 N pinch per jaw in symmetric static contact.
+GRIP_KP, GRIP_KV, GRIP_FORCE = 5000.0, 50.0, 100.0
 GRIP_DELAY_S = 2.0 / 30.0
 
 

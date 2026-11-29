@@ -51,12 +51,9 @@ LAYOUT_STREAM = 7741
 # tongs twist 10.9 deg p50 in hand and bags nothing; 0.012 twists 2.7 deg; >= 0.025 plateaus at 0.7-1.0 deg (rigid)
 # with both breads bagged.  0.05 = the value of the calibrated per-episode replays.
 TONGS_PAD_TORSION = 0.05
-# Gripper finger servo as identified on the real fleet (pack code/sim4/replay.py + tongs_ident.py, distributions/
-# physics_identified_v1.json grip_force_cap_n): position servo kp 5000 N/m, kv 50 N s/m, force cap 40 N.  Real
-# saturated grips on the tongs plateau at 46-54 N sim-equivalent.  The packs compile the gripper at kp 100 / kv 10
-# with no cap, i.e. ~1-2 N squeeze on a tongs handle (tongs weigh 0.19 kg): the tongs slipped out of every eval grasp.
-# Fleet free-air check 2026-11-28 (abc_hw.GRIP_DELAY_S): the real jaw also trails the command by 2 frames (66.7 ms),
-# applied here as a pure command delay.  Override with task_kwargs grip_kp / grip_kv / grip_force / grip_delay_s
+# Shared YAM servo: fleet-identified gains and command delay, with the i2rt nominal pinch-force target.
+# grip_force is the single-actuator cap for two coupled jaws; its default 100 N gives an ideal 50 N per jaw
+# under symmetric static contact. Override with task_kwargs grip_kp / grip_kv / grip_force / grip_delay_s
 # (0 = no delay).
 GRIP_KP, GRIP_KV, GRIP_FORCE, GRIP_DELAY_S = abc_hw.GRIP_KP, abc_hw.GRIP_KV, abc_hw.GRIP_FORCE, abc_hw.GRIP_DELAY_S
 
