@@ -722,11 +722,11 @@ class MuJoCoYAMEnv(gym.Env):
                 )
                 if active_joints is not None:
                     source.set_active_object_joints(active_joints)
-            if self._step_updates:
-                self._update_step_task_eval()
             if self._physics_evaluator is not None:
                 self._physics_evaluator.after_reset(self.model, self.data)
                 self._physics_observer = self._physics_evaluator.after_physics_step
+            if self._step_updates:
+                self._update_step_task_eval()
         self._sync_prompt_from_task_runtime()
 
         self.cur_step = 0
