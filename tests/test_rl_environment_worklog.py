@@ -127,7 +127,7 @@ def test_ball_loss_before_first_support_observation_starts_one_second_grace():
     fixture = tray_tests.BallTrayWindowTest()
     fixture.setUp()
     fixture.evaluator.reset()
-    initial = fixture.sample(0, tray_tests.REST_Z, ball_height=0.04)
+    initial = fixture.sample(0, tray_tests.REST_Z, ball_height=0.04, reset=True)
     assert not initial.metrics["ball_tray_contact"][0]
     assert not initial.metrics["task_terminated"][0]
     assert not fixture.sample(0.01, tray_tests.REST_Z, ball_inside=False, ball_height=0.04).metrics["task_terminated"][

@@ -33,6 +33,7 @@ _HOLD_REWARD = 0.8
 _PLACEMENT_REWARD = 0.1
 _OVERTIME_PENALTY_PER_S = 0.02
 _OVERTIME_PENALTY_CAP = 0.2
+_BALL_FLOOR_GAP_TOLERANCE_M = 1e-5
 
 
 def _touching(data: mujoco.MjData, first: set[int], second: set[int]) -> bool:
@@ -61,6 +62,11 @@ class BallTrayBalancingEvaluator:
     earns 0.1 once; the longest valid hold earns up to 0.8. Interruptions reset
     the current hold without erasing either credit.
 
+    Native physics ticks advance the timer; reward queries read its cached
+    result. Ball support includes gaps up to 0.01 mm above the collision floor,
+    measured in the floor frame using the compiled ball radius. Larger
+    separations interrupt the hold.
+
     Placement earns 0.1 and succeeds only after the immediately preceding hold
     meets its target, lowering takes at most ``max_lowering_s``, and the ball
     stays supported through gentle touchdown and ``settle_s`` of continuous
@@ -80,7 +86,8 @@ class BallTrayBalancingEvaluator:
     """
 
     requires_step_updates = True
-    evaluate_at_control_rate = True
+    requires_position_refresh = False
+    evaluation_interval_steps = 1
 
     def __init__(
         self,
@@ -134,10 +141,9 @@ class BallTrayBalancingEvaluator:
 
     def _bind_model(self, model: mujoco.MjModel) -> None:
         self.model = model
-        self._ball_qpos_addr = self._resolve_free_joint_qpos_addr(
-            model,
-            self._ball_joint_name,
-        )
+        ball_joint = model.joint(self._ball_joint_name).id
+        if model.jnt_type[ball_joint] != mujoco.mjtJoint.mjJNT_FREE:
+            raise ValueError(f"Joint {self._ball_joint_name!r} must be a free joint")
         self._tray_site_id = mujoco.mj_name2id(
             model,
             mujoco.mjtObj.mjOBJ_SITE,
@@ -151,14 +157,25 @@ class BallTrayBalancingEvaluator:
         if table_geom < 0:
             raise ValueError("Table geom 'table_plane' not found")
         self._table_geom_ids = {int(table_geom)}
-        ball_body = int(
-            model.jnt_bodyid[
-                mujoco.mj_name2id(
-                    model, mujoco.mjtObj.mjOBJ_JOINT, self._ball_joint_name
-                )
-            ]
-        )
+        ball_body = int(model.jnt_bodyid[ball_joint])
         self._ball_geom_ids = subtree_geom_ids(model, ball_body)
+        ball_geoms = [
+            geom
+            for geom in self._ball_geom_ids
+            if model.geom_contype[geom] or model.geom_conaffinity[geom]
+        ]
+        if (
+            len(ball_geoms) != 1
+            or model.geom_type[ball_geoms[0]] != mujoco.mjtGeom.mjGEOM_SPHERE
+        ):
+            raise ValueError("Ball tray requires one spherical ball collision geom")
+        self._ball_geom_id = ball_geoms[0]
+        self._floor_geom_id = model.geom("ball_tray_floor_collision").id
+        if (
+            self._floor_geom_id not in self._tray_geom_ids
+            or model.geom_type[self._floor_geom_id] != mujoco.mjtGeom.mjGEOM_BOX
+        ):
+            raise ValueError("Ball tray requires a box collision floor on the tray")
         self._gripper_geom_ids = gripper_geom_ids(model)
         self._robot_geom_ids = self._gripper_geom_ids.copy()
         for name in ("left_arm", "right_arm"):
@@ -208,6 +225,8 @@ class BallTrayBalancingEvaluator:
         self._early_placement = np.zeros(self._nworld, dtype=bool)
         self._late_placement = np.zeros(self._nworld, dtype=bool)
         self._rough_placement = np.zeros(self._nworld, dtype=bool)
+        self._result: TaskEvalResult | None = None
+        self._observed_data: mujoco.MjData | None = None
 
     def configure_from_randomization(
         self,
@@ -246,25 +265,30 @@ class BallTrayBalancingEvaluator:
                 raise ValueError("ball tray ball_radius_m must be positive and finite")
             self._ball_radius_m = radius
 
-    @staticmethod
-    def _resolve_free_joint_qpos_addr(model: mujoco.MjModel, joint_name: str) -> int:
-        joint_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, joint_name)
-        if joint_id < 0:
-            raise ValueError(f"Joint {joint_name!r} not found in model")
-        if model.jnt_type[joint_id] != mujoco.mjtJoint.mjJNT_FREE:
-            raise ValueError(f"Joint {joint_name!r} must be a free joint")
-        return int(model.jnt_qposadr[joint_id])
-
     def evaluate_model_data(
         self,
         model: mujoco.MjModel,
         data: mujoco.MjData,
     ) -> TaskEvalResult:
+        if (
+            model is not self.model
+            or data is not self._observed_data
+            or self._result is None
+        ):
+            raise RuntimeError("Observe ball-tray physics before reading its score")
+        return self._result
+
+    def after_reset(self, model: mujoco.MjModel, data: mujoco.MjData) -> None:
         if model is not self.model:
             self._bind_model(model)
             self.reset(nworld=1)
-        metrics = self._sample_metrics_from_data(data)
-        return self._result_from_metrics(metrics)
+        self._observed_data = data
+        self.after_physics_step(model, data)
+
+    def after_physics_step(self, model: mujoco.MjModel, data: mujoco.MjData) -> None:
+        if model is not self.model or data is not self._observed_data:
+            raise RuntimeError("Reset ball-tray observation before stepping physics")
+        self._result = self._result_from_metrics(self._sample_metrics_from_data(data))
 
     def evaluate_qpos_batch(
         self, qpos_batch: np.ndarray, *, time_s: float | np.ndarray | None = None
@@ -296,16 +320,14 @@ class BallTrayBalancingEvaluator:
         return self._result_from_metrics(metrics)
 
     def _sample_metrics_from_data(self, data: mujoco.MjData) -> dict[str, np.ndarray]:
-        ball_pos = np.asarray(
-            data.qpos[self._ball_qpos_addr : self._ball_qpos_addr + 3],
-            dtype=np.float32,
-        ).copy()
+        # Derived poses and contacts share the same solved physics state.
+        ball_pos = data.geom_xpos[self._ball_geom_id].copy()
         tray_center = np.asarray(
-            data.site_xpos[self._tray_site_id], dtype=np.float32
+            data.site_xpos[self._tray_site_id], dtype=np.float64
         ).copy()
         rot_world_from_tray = np.asarray(
             data.site_xmat[self._tray_site_id],
-            dtype=np.float32,
+            dtype=np.float64,
         ).reshape(3, 3)
         local_pos = rot_world_from_tray.T @ (ball_pos - tray_center)
         center_error = np.linalg.norm(local_pos[:2]).astype(np.float32)
@@ -320,6 +342,24 @@ class BallTrayBalancingEvaluator:
             local_pos[2] < self._dropped_local_z_threshold_m,
             dtype=bool,
         )
+        floor = self._floor_geom_id
+        ball = self._ball_geom_id
+        floor_rotation = data.geom_xmat[floor].reshape(3, 3)
+        floor_local = floor_rotation.T @ (ball_pos - data.geom_xpos[floor])
+        radius = float(self.model.geom_size[ball, 0])
+        half = self.model.geom_size[floor]
+        floor_gap = float(floor_local[2] - half[2] - radius)
+        collision_enabled = bool(
+            (self.model.geom_contype[ball] & self.model.geom_conaffinity[floor])
+            or (self.model.geom_contype[floor] & self.model.geom_conaffinity[ball])
+        )
+        near_floor = (
+            collision_enabled
+            and floor_rotation[2, 2] > 0.5
+            and np.all(np.abs(floor_local[:2]) <= half[:2] - radius)
+            and -radius <= floor_gap <= _BALL_FLOOR_GAP_TOLERANCE_M
+        )
+        ball_tray_contact = _touching(data, self._ball_geom_ids, self._tray_geom_ids)
         return {
             "ball_pos": ball_pos,
             "tray_center": tray_center,
@@ -342,9 +382,11 @@ class BallTrayBalancingEvaluator:
             "tray_table_contact": np.asarray(
                 _touching(data, self._tray_geom_ids, self._table_geom_ids), dtype=bool
             ),
-            "ball_tray_contact": np.asarray(
-                _touching(data, self._ball_geom_ids, self._tray_geom_ids), dtype=bool
+            "ball_tray_contact": np.asarray(ball_tray_contact, dtype=bool),
+            "ball_tray_supported": np.asarray(
+                ball_tray_contact or near_floor, dtype=bool
             ),
+            "ball_floor_gap_m": np.asarray(floor_gap, dtype=np.float64),
             "ball_table_contact": np.asarray(
                 _touching(data, self._ball_geom_ids, self._table_geom_ids), dtype=bool
             ),
@@ -366,7 +408,7 @@ class BallTrayBalancingEvaluator:
             np.asarray(metrics["inside_tray"], dtype=bool),
             np.logical_not(np.asarray(metrics["ball_dropped"], dtype=bool)),
         )
-        current_balanced &= np.asarray(metrics["ball_tray_contact"], dtype=bool)
+        current_balanced &= np.asarray(metrics["ball_tray_supported"], dtype=bool)
         current_balanced &= ~np.asarray(metrics["ball_table_contact"], dtype=bool)
         if current_balanced.ndim == 0:
             current_balanced = current_balanced[None]
@@ -430,7 +472,7 @@ class BallTrayBalancingEvaluator:
                 | np.asarray(metrics["ball_dropped"], dtype=bool)
                 | np.asarray(metrics["ball_table_contact"], dtype=bool)
             )
-            & ~np.asarray(metrics["ball_tray_contact"], dtype=bool)
+            & ~np.asarray(metrics["ball_tray_supported"], dtype=bool)
         )
         self._loss_started_at[recovered] = np.nan
         begin_loss = actual_loss & np.isnan(self._loss_started_at)
