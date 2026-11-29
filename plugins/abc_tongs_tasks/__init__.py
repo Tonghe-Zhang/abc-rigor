@@ -35,8 +35,8 @@ PACKS = {
     "pick": AssetPack(name="tongs_pick", archive="pick_anything_tongs/v2_20261126"),
 }
 # 2026-11-29 final design: ONE tongs task.  tongs_pick_place = grab the tongs, pick up 1-3 named objects (library
-# breads upweighted, real catalogue objects otherwise) + 2-4 distractors of other classes, put them into the flex
-# paper bag (p 0.5) / an empty tray (0.25) / a scanned bowl (0.25).  See recep.py.  (The older "bag" / "mix" kinds, i.e.
+# breads upweighted, real catalogue objects otherwise) + 2-4 distractors of other classes, put them into the
+# paper bag (p 0.5; rigid in the default fast mode) / an empty tray (0.25) / a scanned bowl (0.25).  See recep.py.  (The older "bag" / "mix" kinds, i.e.
 # the 11-27 tongs_bread_bag and mixed tongs_pick_place, stay reachable via TongsAbcEnv(kind) but are not registered.)
 TASKS = {"pp": "tongs_pick_place"}
 PP_PACKS = ("pick", "place")
@@ -273,7 +273,7 @@ def _install_station_hook(variant) -> None:
 
 def _install_fast_hook(fast) -> None:
     """``fast``: wrap the pack's tongs builder (tongs_r3c4_variants.add) so the two silicone tet-flex heads become one
-    rigid mesh geom each (see fast.py).  Falsy = the calibrated flex heads (default)."""
+    rigid mesh geom each (see fast.py).  Falsy = the calibrated flex heads (tongs_pick_place default is fast=True)."""
     import bread_reward as BR
     import tongs_r3c4_variants as TV
     from . import fast as F
@@ -304,15 +304,20 @@ def _install_fast_hook(fast) -> None:
     TV.add = add
 
 
-def _fast_opt(task_kwargs: dict):
-    """task_kwargs ``fast`` wins; else env ABC_TONGS_FAST (1/true/yes -> True, "heads" -> rigid heads only, 0/empty -> off)
-    so any launcher (deploy-anything, sky yaml, CLI) can switch on fast mode without plumbing task_kwargs."""
+def _fast_opt(task_kwargs: dict, default=False):
+    """task_kwargs ``fast`` wins; else env ABC_TONGS_FAST (1/true/yes/on -> True, "heads" -> rigid heads only,
+    0/false/no/off -> calibrated flex), so any launcher (deploy-anything, sky yaml, CLI) can switch it without plumbing
+    task_kwargs; else ``default`` (True for tongs_pick_place, False for the replay-layout bag kind)."""
     if "fast" in task_kwargs:
         return task_kwargs["fast"]
     v = os.environ.get("ABC_TONGS_FAST", "").strip().lower()
     if v == "heads":
         return "heads"
-    return v in ("1", "true", "yes", "on")
+    if v in ("1", "true", "yes", "on"):
+        return True
+    if v in ("0", "false", "no", "off"):
+        return False
+    return default
 
 
 def _fast_kw(fast, kw: dict, bag: bool) -> None:
@@ -500,8 +505,9 @@ class TongsAbcEnv:
         _install_torsion_hook(self.task_kwargs.get("tongs_pad_torsion", TONGS_PAD_TORSION))
         rl = self.task_kwargs.get("replay_layout") if self.kind == "bag" else None
         _install_replay_hook(_replay_lay(rl, self.task_kwargs.get("replay_tex_dir")) if rl else None)
-        _install_fast_hook(_fast_opt(self.task_kwargs))
-        _fast_kw(_fast_opt(self.task_kwargs), kw, self.kind == "bag")
+        fast = _fast_opt(self.task_kwargs)                    # replay-layout bag kind: calibrated flex by default
+        _install_fast_hook(fast)
+        _fast_kw(fast, kw, self.kind == "bag")
         if rl:
             kw.setdefault("n_breads", 4)
         if self.kind == "bag":
@@ -543,8 +549,9 @@ class TongsAbcEnv:
         _install_station_hook(self.variant)
         _install_torsion_hook(self.task_kwargs.get("tongs_pad_torsion", TONGS_PAD_TORSION))
         _install_replay_hook(None)
-        _install_fast_hook(_fast_opt(self.task_kwargs))
-        _fast_kw(_fast_opt(self.task_kwargs), kw, True)
+        fast = _fast_opt(self.task_kwargs, default=True)      # tongs_pick_place: fast by default
+        _install_fast_hook(fast)
+        _fast_kw(fast, kw, True)
         kw.setdefault("bowl_dir", os.path.join(str(PACKS["place"].path()), "code", "sim4", "bowls"))
         self.task = recep.classes()[2](seed=seed, **kw)
         self.kind = self.task.directive["dest"]
