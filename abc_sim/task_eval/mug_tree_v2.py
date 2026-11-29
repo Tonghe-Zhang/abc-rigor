@@ -28,9 +28,11 @@ class MugOnRackV2Evaluator:
     max_penetration_m = 0.002
     robot_force_tolerance_n = 1e-6
     # Contact chatter makes a resting mug's speed and peg load flicker for a few physics ticks (expert hangs show
-    # 2-16% of ticks over the speed limit and load hopping between neighbouring pegs). Dropouts this short keep the
-    # settling clock running; a longer one restarts it.
+    # 2-16% of ticks over the speed limit). Such dropouts keep the settling clock running if they last at most the
+    # grace and the speed stays under chatter_speed_factor times the limits; anything else -- unthreading, robot
+    # contact with the mug or rack, deep penetration, moving to another peg, real motion -- restarts it at once.
     eligibility_grace_seconds = 0.1
+    chatter_speed_factor = 4.5
 
     def __init__(self, *, model, spec):
         self.model, self.spec = model, spec
@@ -67,6 +69,7 @@ class MugOnRackV2Evaluator:
         self._previous_eligible = np.zeros_like(self._settling, dtype=bool)
         self._since_eligible = np.full(len(self._bodies), np.inf)
         self._mug_settling = np.zeros(len(self._bodies))
+        self._previous_threaded = np.zeros((len(self._bodies), len(self._pegs)), dtype=bool)
         self._max_hanging = 0
         self._ever_success = False
 
@@ -144,11 +147,14 @@ class MugOnRackV2Evaluator:
 
         velocity = np.empty(6)
         stable = np.zeros(len(self._bodies) + 1, dtype=bool)
+        chatter = np.zeros(len(self._bodies) + 1, dtype=bool)  # at most chatter_speed_factor over the limits
         for index, body in enumerate([*self._bodies, self._tree]):
             mujoco.mj_objectVelocity(self.model, data, mujoco.mjtObj.mjOBJ_BODY, int(body), velocity, 0)
-            stable[index] = (
-                np.linalg.norm(velocity[:3]) <= self.max_angular_speed
-                and np.linalg.norm(velocity[3:]) <= self.max_linear_speed
+            angular, linear = np.linalg.norm(velocity[:3]), np.linalg.norm(velocity[3:])
+            stable[index] = angular <= self.max_angular_speed and linear <= self.max_linear_speed
+            chatter[index] = (
+                angular <= self.chatter_speed_factor * self.max_angular_speed
+                and linear <= self.chatter_speed_factor * self.max_linear_speed
             )
         released = ~touching & (not tree_touching)
         eligible = (
@@ -162,18 +168,25 @@ class MugOnRackV2Evaluator:
         self._settling = np.where(eligible & self._previous_eligible, self._settling + elapsed, 0.0)
         self._previous_eligible = eligible
         qualified_pegs = eligible & (self._settling >= self.settling_seconds)
-        # Per mug: threaded on some peg, rack pegs together carry at least the weight fraction, and the release,
-        # stability and penetration conditions hold -- with short dropouts tolerated.
-        mug_eligible = (
+        # Per mug, with short chatter dropouts tolerated: the threaded pegs carry the weight fraction and the mug and
+        # rack are slow. Threading, release, penetration and staying on the same pegs must hold on every tick.
+        same_pegs = (threaded & self._previous_threaded).any(axis=1)
+        self._previous_threaded = threaded
+        firm = (
             threaded.any(axis=1)
-            & (support.sum(axis=1) >= self.minimum_weight_fraction * self._weights)
+            & same_pegs
             & released
+            & (penetration <= self.max_penetration_m)
+            & chatter[:-1]
+            & chatter[-1]
+        )
+        settled = (
+            ((support * threaded).sum(axis=1) >= self.minimum_weight_fraction * self._weights)
             & stable[:-1]
             & stable[-1]
-            & (penetration <= self.max_penetration_m)
         )
-        self._since_eligible = np.where(mug_eligible, 0.0, self._since_eligible + elapsed)
-        within_grace = self._since_eligible <= self.eligibility_grace_seconds
+        self._since_eligible = np.where(firm & settled, 0.0, self._since_eligible + elapsed)
+        within_grace = firm & (self._since_eligible <= self.eligibility_grace_seconds)
         self._mug_settling = np.where(within_grace, self._mug_settling + elapsed, 0.0)
         hanging = qualified_pegs.any(axis=1) | (within_grace & (self._mug_settling >= self.settling_seconds))
         num_hanging = int(hanging.sum())
