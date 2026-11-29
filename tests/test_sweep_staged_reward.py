@@ -1,4 +1,4 @@
-"""Sweep staged reward: tools by the handle, scraps brushed onto the dustpan, then dumped into the bin."""
+"""Native contacts exercise retained sweep milestones and transport provenance."""
 
 from __future__ import annotations
 
@@ -9,155 +9,217 @@ from unittest.mock import patch
 
 import mujoco
 import numpy as np
-
 from abc_sim.task_eval.sweep import SweepAwayEvaluator
 
-R = 0.01  # scrap radius
-PAN = np.array([0.3, 0.0, 0.0])  # dustpan body; its pan top is at z = 0.01
-BIN_POINT = [1.0, 1.017, 0.1]  # centre of the bin interior (fallback bounds, identity pose)
-AWAY = {
-    "brush_jnt": [-0.5, 0.5, 0.2],
-    "trash_1_jnt": [0.0, -0.3, R],
-    "trash_2_jnt": [0.0, 0.3, R],
-    "left_finger_jnt": [-0.6, -0.6, 0.3],
-    "right_finger_jnt": [-0.6, -0.7, 0.3],
-}
+R = 0.01
+PAN = np.array([0.3, 0.0, 0.02])
+BIN_POINT = np.array([0.7, 0.0, 0.2 - 0.084 + R - 0.0001])
 
-XML = """
-<mujoco><worldbody>
-  <geom name="table_plane" type="plane" size="1 1 .1"/>
-  <body name="bin_container" pos="1 1 .1"><freejoint name="bin_joint"/><geom type="box" size=".05 .05 .05"/></body>
-  <body name="dustpan" pos=".3 0 0"><freejoint name="dustpan_jnt"/>
-    <geom name="pan" type="box" size=".05 .05 .005" pos="0 0 .005"/>
-    <geom name="dustpan_handle_grip" type="box" size=".01 .01 .03" pos="0 -.1 .04"/></body>
-  <body name="brush" pos="-.5 .5 .2"><freejoint name="brush_jnt"/>
-    <geom name="brush_head" type="box" size=".02 .05 .02"/>
-    <geom name="brush_handle_grip" type="box" size=".01 .03 .01" pos="0 .15 0"/></body>
-  <body name="trash_1" pos="0 -.3 .01"><freejoint name="trash_1_jnt"/><geom type="sphere" size=".01" mass=".01"/></body>
-  <body name="trash_2" pos="0 .3 .01"><freejoint name="trash_2_jnt"/><geom type="sphere" size=".01" mass=".01"/></body>
-  <body name="left_link_left_finger" pos="-.6 -.6 .3"><freejoint name="left_finger_jnt"/>
-    <geom type="box" size=".005 .005 .005"/></body>
-  <body name="left_link_right_finger" pos="-.6 -.7 .3"><freejoint name="right_finger_jnt"/>
-    <geom type="box" size=".005 .005 .005"/></body>
-</worldbody></mujoco>
-"""
+
+def scene(count=4):
+    scraps = "".join(
+        f'<body name="trash_{i}" pos="0 {0.1 * i} .01"><freejoint name="trash_{i}_jnt"/>'
+        '<geom type="sphere" size=".01" mass=".01"/></body>'
+        for i in range(1, count + 1)
+    )
+    return f"""<mujoco><option timestep=".002"/><worldbody>
+      <geom name="table_plane" type="plane" size="2 2 .1"/>
+      <body name="bin_container" pos=".7 0 .2" quat=".7071067811865476 .7071067811865476 0 0" gravcomp="1">
+        <freejoint name="bin_joint"/>
+        <geom name="bin_floor" type="box" size=".087 .005 .087" pos="0 -.089 0" mass="1"/>
+      </body>
+      <body name="dustpan" pos=".3 0 .02" gravcomp="1"><freejoint name="dustpan_jnt"/>
+        <geom name="pan" type="box" size=".05 .05 .005" mass="1"/>
+        <geom name="dustpan_handle_grip" type="box" size=".01 .01 .02" pos="0 -.1 .02"/>
+      </body>
+      <body name="brush" mocap="true" pos="-1 0 .5">
+        <geom name="brush_head" type="box" size=".02 .05 .005"/>
+      </body>
+      <body name="left_link_left_finger" mocap="true" pos="-1 -.5 .5">
+        <geom name="finger" type="box" size=".005 .005 .005"/>
+      </body>
+      {scraps}
+    </worldbody><equality><weld body1="dustpan"/><weld body1="bin_container"/></equality></mujoco>"""
 
 
 def on_pan(dx=0.0):
-    return [PAN[0] + dx, PAN[1], 0.01 + R - 0.001]
+    return PAN + [dx, 0, 0.005 + R - 0.0001]
 
 
 def brushing(scrap):
-    """Brush pose whose head touches ``scrap`` from the -x side."""
-    return [scrap[0] - R - 0.02 + 0.001, scrap[1], scrap[2]]
-
-
-def pinching(handle):
-    """Left and right finger poses squeezing a 2 cm wide handle from both sides."""
-    return [handle[0] - 0.014, handle[1], handle[2]], [handle[0] + 0.014, handle[1], handle[2]]
+    return np.asarray(scrap) + [-R - 0.02 + 0.0001, 0, 0]
 
 
 class SweepStagedRewardTest(unittest.TestCase):
     def setUp(self):
-        self.model = mujoco.MjModel.from_xml_string(XML)
+        self.model = mujoco.MjModel.from_xml_string(scene())
         self.data = mujoco.MjData(self.model)
-        self.use_evaluator()
+        self.poses = {f"trash_{i}_jnt": [0, 0.1 * i, R - 0.0001] for i in range(1, 5)}
+        self.poses.update(
+            brush=[-1, 0, 0.5],
+            left_link_left_finger=[-1, -0.5, 0.5],
+            dustpan_jnt=PAN,
+            bin_joint=[0.7, 0, 0.2],
+        )
+        self.use_evaluator(2)
 
-    def use_evaluator(self, **options):
+    def use_evaluator(self, count, **options):
         self.evaluator = SweepAwayEvaluator(model=self.model, spec=None, **options)
-        self.evaluator.set_active_trash_joints(["trash_1_jnt", "trash_2_jnt"])
+        self.evaluator.set_active_trash_joints([f"trash_{i}_jnt" for i in range(1, count + 1)])
         mujoco.mj_forward(self.model, self.data)
         self.evaluator.after_reset(self.model, self.data)
 
-    def state(self, **poses):
-        for joint, xyz in {**AWAY, **poses}.items():
-            address = int(self.model.jnt_qposadr[self.model.joint(joint).id])
-            self.data.qpos[address : address + 3] = xyz
-        self.data.qvel[:] = 0
-        mujoco.mj_step(self.model, self.data)
-        self.evaluator.after_physics_step(self.model, self.data)
+    def state(self, ticks=1, **poses):
+        """Solve each prescribed contact pose, preserving unmodified object poses."""
+        self.poses.update(poses)
+        for _ in range(ticks):
+            for name, xyz in self.poses.items():
+                if name.endswith(("_jnt", "_joint")):
+                    address = int(self.model.jnt_qposadr[self.model.joint(name).id])
+                    self.data.qpos[address : address + 3] = xyz
+                    self.data.qpos[address + 3 : address + 7] = self.model.qpos0[address + 3 : address + 7]
+                else:
+                    self.data.mocap_pos[self.model.body_mocapid[self.model.body(name).id]] = xyz
+            self.data.qvel[:] = 0
+            mujoco.mj_forward(self.model, self.data)
+            mujoco.mj_step(self.model, self.data)
+            self.evaluator.after_physics_step(self.model, self.data)
         return self.evaluator.evaluate_model_data(self.model, self.data)
 
-    @staticmethod
-    def score(result):
-        return result.scalar_success(), round(float(result.reward[0]), 4)
+    def settle(self, **poses):
+        return self.state(ticks=180, **poses)
 
-    def grasp_tools(self):
-        brush_handle = np.add(AWAY["brush_jnt"], [0, 0.15, 0])
-        left, right = pinching(brush_handle)
-        self.assertEqual(self.score(self.state(left_finger_jnt=left, right_finger_jnt=right)), (False, 0.1))
-        dustpan_handle = PAN + [0, -0.1, 0.04]
-        left, right = pinching(dustpan_handle)
-        self.assertEqual(self.score(self.state(left_finger_jnt=left, right_finger_jnt=right)), (False, 0.2))
+    def capture(self, index=1, dx=0.0):
+        scrap = on_pan(dx)
+        self.state(**{f"trash_{index}_jnt": scrap, "brush": brushing(scrap)})
+        return self.settle(brush=[-1, 0, 0.5])
 
-    def test_one_finger_on_a_handle_is_not_a_grasp(self):
-        left, _ = pinching(np.add(AWAY["brush_jnt"], [0, 0.15, 0]))
-        result = self.state(left_finger_jnt=left)
-        self.assertEqual(self.score(result), (False, 0.0))
-        self.assertFalse(result.metrics["tools_grasped"].any())
+    def assert_reward(self, result, reward):
+        self.assertAlmostEqual(result.scalar_reward(), reward, places=6)
 
-    def test_full_sweep_reaches_one(self):
-        self.grasp_tools()
-        for joint, dx in (("trash_1_jnt", -0.02), ("trash_2_jnt", 0.02)):
-            scrap = on_pan(dx)
-            self.state(**{joint: scrap, "brush_jnt": brushing(scrap)})
-        on_dustpan = self.state(trash_1_jnt=on_pan(-0.02), trash_2_jnt=on_pan(0.02))
-        self.assertEqual(int(on_dustpan.metrics["num_brushed_scraps_on_dustpan"][0]), 2)
-        self.assertEqual(self.score(on_dustpan), (False, round(0.2 + 0.3, 4)))
-        one_in = self.state(trash_1_jnt=BIN_POINT, trash_2_jnt=on_pan(0.02))
-        self.assertEqual(self.score(one_in), (False, round(0.2 + (0.8 + 0.3) / 2, 4)))
-        self.assertEqual(self.score(self.state(trash_1_jnt=BIN_POINT, trash_2_jnt=BIN_POINT)), (True, 1.0))
+    def test_normalization_and_no_tool_bonus(self):
+        for count in (2, 3, 4):
+            with self.subTest(count=count):
+                self.setUp()
+                self.use_evaluator(count)
+                result = self.capture()
+                self.assert_reward(result, 0.5 / count)
+                result = self.settle(trash_1_jnt=BIN_POINT)
+                self.assert_reward(result, 1.0 / count)
+                self.assert_reward(self.settle(), 1.0 / count)
+                self.assertFalse(result.scalar_success())
 
-    def test_a_scrap_pushed_onto_the_dustpan_by_a_finger_earns_nothing(self):
-        self.grasp_tools()
+    def test_full_sweep_adds_pan_and_bin_credit(self):
+        self.capture(1, -0.025)
+        self.assert_reward(self.capture(2, 0.025), 0.5)
+        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT + [-0.025, 0, 0]), 0.75)
+        complete = self.settle(trash_2_jnt=BIN_POINT + [0.025, 0, 0])
+        self.assert_reward(complete, 1.0)
+        self.assertTrue(complete.scalar_success())
+        self.assert_reward(self.settle(trash_1_jnt=[0, 0.2, R]), 1.0)
+
+    def test_earned_credit_survives_drops_and_hand_mistakes(self):
+        self.capture()
+        dropped = self.settle(trash_1_jnt=[0.1, 0, R - 0.0001])
+        self.assert_reward(dropped, 0.25)
+        carried = self.state(trash_2_jnt=[0, 0.3, 0.2], left_link_left_finger=[0, 0.3, 0.2149])
+        self.assert_reward(carried, 0.25)
+        self.assertFalse(carried.metrics["ever_failed"][0])
+        self.assertFalse(carried.metrics["valid_transport_mask"][0, 0])
+
+    def test_hand_transport_cannot_launder_an_old_pan_milestone(self):
+        self.capture()
+        self.state(trash_1_jnt=[0.5, 0, 0.3], left_link_left_finger=[0.5, 0, 0.3149])
+        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT, left_link_left_finger=[-1, -0.5, 0.5]), 0.25)
+        self.assertFalse(self.evaluator._bin_earned.any())
+        self.state(trash_1_jnt=[0.1, 0, R - 0.0001])
+        self.assert_reward(self.capture(), 0.25)
+        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT), 0.5)
+
+    def test_hand_placement_then_brush_tap_is_not_a_fresh_arrival(self):
         scrap = on_pan()
-        result = self.state(trash_1_jnt=scrap, left_finger_jnt=[scrap[0] - R - 0.004, 0, scrap[2]])
-        self.assertFalse(bool(result.metrics["ever_failed"][0]))  # resting on the pan: not a carry
-        self.assertEqual(self.score(result), (False, 0.2))
-        dumped = self.state(trash_1_jnt=BIN_POINT)
-        self.assertEqual(int(dumped.metrics["num_brushed_scraps_in_bin"][0]), 0)
-        self.assertEqual(self.score(dumped), (False, 0.2))
+        self.state(trash_1_jnt=scrap, left_link_left_finger=scrap + [0, 0, 0.0149])
+        self.settle(left_link_left_finger=[-1, -0.5, 0.5], brush=brushing(scrap))
+        self.assert_reward(self.settle(brush=[-1, 0, 0.5]), 0)
 
-    def test_a_gripper_touching_a_brushed_scrap_cancels_it_until_brushed_again(self):
-        scrap = on_pan()
-        self.assertEqual(self.score(self.state(trash_1_jnt=scrap, brush_jnt=brushing(scrap))), (False, 0.15))
-        touched = self.state(trash_1_jnt=scrap, left_finger_jnt=[scrap[0], 0, scrap[2] + R + 0.004])
-        self.assertEqual(self.score(touched), (False, 0.0))
-        self.state(trash_1_jnt=[0.1, 0, R])  # off the dustpan
-        self.assertEqual(self.score(self.state(trash_1_jnt=scrap, brush_jnt=brushing(scrap))), (False, 0.15))
+    def test_dropped_scrap_requires_a_new_pan_capture_before_bin_credit(self):
+        self.capture()
+        self.settle(trash_1_jnt=[0.1, 0, R - 0.0001])
+        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT), 0.25)
 
-    def test_a_scrap_pushed_by_a_brushed_scrap_counts_as_brushed(self):
-        front = on_pan()
-        back = [front[0] - 2 * R + 0.001, 0, front[2]]
-        result = self.state(trash_1_jnt=back, trash_2_jnt=front, brush_jnt=brushing(back))
-        self.assertEqual(int(result.metrics["num_brushed_scraps_on_dustpan"][0]), 2)
+    def test_contact_chains_are_order_independent(self):
+        for order in permutations(range(1, 4)):
+            with self.subTest(order=order):
+                self.setUp()
+                self.use_evaluator(3)
+                points = [on_pan(-0.0199 + i * 0.0199) for i in range(3)]
+                poses = {f"trash_{index}_jnt": point for index, point in zip(order, points, strict=True)}
+                self.state(**poses, brush=brushing(points[0]))
+                self.assert_reward(self.settle(brush=[-1, 0, 0.5]), 0.5)
 
-    def test_a_scrap_reaching_the_bin_without_the_dustpan_blocks_success(self):
-        scrap = on_pan()
-        self.state(trash_1_jnt=scrap, brush_jnt=brushing(scrap))
-        result = self.state(trash_1_jnt=BIN_POINT, trash_2_jnt=BIN_POINT)
-        self.assertEqual(int(result.metrics["num_scraps_in_bin"][0]), 2)
-        self.assertEqual(self.score(result), (False, 0.4))
+    def test_inactive_scraps_earn_no_credit(self):
+        self.assert_reward(self.capture(4), 0)
+        self.assert_reward(self.settle(trash_4_jnt=BIN_POINT), 0)
+
+    def test_direct_bin_insertion_without_pan_transport_earns_nothing(self):
+        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT), 0)
+
+    def test_supported_bin_pile_counts_both_scraps(self):
+        self.capture(1, -0.025)
+        self.capture(2, 0.025)
+        result = self.settle(trash_1_jnt=BIN_POINT, trash_2_jnt=BIN_POINT + [0, 0, 0.0199])
+        self.assert_reward(result, 1)
+        self.assertTrue(result.scalar_success())
+
+    def test_a_loaded_pan_uses_relative_motion(self):
+        self.capture()
+        for name in ("dustpan_jnt", "trash_1_jnt"):
+            dof = self.model.jnt_dofadr[self.model.joint(name).id]
+            self.data.qvel[dof : dof + 3] = [0.2, 0, 0.1]
+        mujoco.mj_forward(self.model, self.data)
+        _, stable, _, _ = self.evaluator._placement(self.data)
+        self.assertTrue(stable[0])
+        dof = self.model.jnt_dofadr[self.model.joint("trash_1_jnt").id]
+        self.data.qvel[dof] += 0.1
+        mujoco.mj_forward(self.model, self.data)
+        _, stable, _, _ = self.evaluator._placement(self.data)
+        self.assertFalse(stable[0])
+
+    def test_pan_and_bin_need_sustained_supported_placement(self):
+        self.assert_reward(self.state(trash_1_jnt=on_pan(), brush=brushing(on_pan())), 0)
+        self.assert_reward(self.settle(trash_1_jnt=[0.3, 0, 0.2], brush=[-1, 0, 0.5]), 0)
+        self.assert_reward(self.capture(), 0.25)
+        self.assert_reward(self.state(trash_1_jnt=BIN_POINT), 0.25)
+        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT + [0, 0, 0.07]), 0.25)
+        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT + [0.087, 0, 0]), 0.25)
+        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT), 0.5)
+
+    def test_handle_underside_and_exterior_contacts_do_not_capture(self):
+        for point in (PAN + [0, -0.1, 0.05], PAN + [0, 0, -0.0149], PAN + [0.0599, 0, 0]):
+            with self.subTest(point=point):
+                self.setUp()
+                self.state(trash_1_jnt=point, brush=brushing(point))
+                self.assert_reward(self.settle(brush=[-1, 0, 0.5]), 0)
+
+    def test_valid_supported_overhang_is_allowed(self):
+        self.assert_reward(self.capture(dx=0.048), 0.25)
+
+    def test_native_reads_are_cached_and_return_detached_metrics(self):
+        result = self.capture()
+        baseline = result.to_info()
+        for _ in range(3):
+            self.assertEqual(self.evaluator.evaluate_model_data(self.model, self.data).to_info(), baseline)
+        result.reward[:] = -1
+        result.metrics["pan_milestone_mask"][:] = False
+        self.assertEqual(self.evaluator.evaluate_model_data(self.model, self.data).to_info(), baseline)
 
     def test_qpos_scoring_requires_explicit_geometric_configuration(self):
-        for options in ({}, {"staged_reward": False}, {"fail_on_gripper_carry": False}):
-            with self.subTest(options=options):
-                self.use_evaluator(**options)
-                before = self.state(trash_1_jnt=BIN_POINT).to_info()
-                with self.assertRaisesRegex(NotImplementedError, "contact history"):
-                    self.evaluator.evaluate_qpos_batch(self.data.qpos[None, :])
-                self.assertEqual(self.evaluator.evaluate_model_data(self.model, self.data).to_info(), before)
-                self.assertFalse(self.evaluator._ever_success.any())
-        self.use_evaluator(staged_reward=False, fail_on_gripper_carry=False)
+        with self.assertRaisesRegex(NotImplementedError, "contact history"):
+            self.evaluator.evaluate_qpos_batch(self.data.qpos[None, :])
+        self.use_evaluator(2, staged_reward=False)
         self.state(trash_1_jnt=BIN_POINT)
-        qpos_only = self.evaluator.evaluate_qpos_batch(np.repeat(self.data.qpos[None, :], 2, axis=0))
-        self.assertFalse(qpos_only.metrics["staged_reward"])
-        np.testing.assert_array_equal(qpos_only.reward, [0.5, 0.5])
-        np.testing.assert_array_equal(qpos_only.success, [False, False])
-
-    def test_native_nonstaged_reward_keeps_contact_carry_detection(self):
-        self.use_evaluator(staged_reward=False)
-        self.assertEqual(self.score(self.state(trash_1_jnt=BIN_POINT, trash_2_jnt=BIN_POINT)), (True, 1.0))
+        result = self.evaluator.evaluate_qpos_batch(self.data.qpos[None, :])
+        self.assert_reward(result, 0.5)
 
     def test_batched_constructor_rejects_contact_history_before_backend_creation(self):
         from abc_sim.batched_env import BatchedWarpYAMEnv
@@ -173,39 +235,6 @@ class SweepStagedRewardTest(unittest.TestCase):
             BatchedWarpYAMEnv(base, num_worlds=2, camera_height=16, camera_width=16)
         runtime.assert_not_called()
         renderer.assert_not_called()
-
-    def test_four_scrap_contact_chains_resolve_before_arrival_in_every_order(self):
-        extra = "".join(
-            f'<body name="trash_{i}" pos="-1 {i} .01"><freejoint name="trash_{i}_jnt"/>'
-            '<geom type="sphere" size=".01" mass=".01"/></body>'
-            for i in (3, 4)
-        )
-        self.model = mujoco.MjModel.from_xml_string(XML.replace("</worldbody>", extra + "</worldbody>"))
-        joints = [f"trash_{i}_jnt" for i in range(1, 5)]
-        chain = [on_pan(-0.03 + index * 0.019) for index in range(4)]
-        for order in permutations(joints):
-            for gripped in (False, True):
-                with self.subTest(order=order, gripped=gripped):
-                    self.data = mujoco.MjData(self.model)
-                    self.use_evaluator()
-                    self.evaluator.set_active_trash_joints(joints)
-                    poses = dict(zip(order, chain))
-                    poses["brush_jnt"] = brushing(chain[0])
-                    if gripped:
-                        poses["left_finger_jnt"] = np.add(chain[-1], [0.014, 0, 0])
-                    result = self.state(**poses)
-                    expected = 0 if gripped else 4
-                    self.assertEqual(int(result.metrics["num_brushed_scraps_on_dustpan"][0]), expected)
-                    self.assertFalse(result.metrics["ever_failed"][0])
-                    baseline = result.to_info()
-                    actors = self.evaluator._last_actor.copy()
-                    for _ in range(3):
-                        read = self.evaluator.evaluate_model_data(self.model, self.data)
-                        self.assertEqual(read.to_info(), baseline)
-                        np.testing.assert_array_equal(self.evaluator._last_actor, actors)
-                    result.reward[:] = -1
-                    result.metrics["tools_grasped"][:] = True
-                    self.assertEqual(self.evaluator.evaluate_model_data(self.model, self.data).to_info(), baseline)
 
     def test_contact_observer_rejects_duplicate_or_skipped_ticks(self):
         with self.assertRaisesRegex(ValueError, "every native physics step"):

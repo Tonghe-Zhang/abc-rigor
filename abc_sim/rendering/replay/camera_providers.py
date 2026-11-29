@@ -165,6 +165,8 @@ class MujocoCameraProvider(CameraProvider):
             importlib.reload(mj_renderer)
             renderer_cls = mj_renderer.Renderer
 
+        model.vis.global_.offwidth = max(model.vis.global_.offwidth, width)
+        model.vis.global_.offheight = max(model.vis.global_.offheight, height)
         self._renderer = renderer_cls(model, height=height, width=width)
         available_names = tuple(model.cam(i).name for i in range(model.ncam))
         if camera_names is None:

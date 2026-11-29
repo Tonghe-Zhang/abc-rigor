@@ -8,9 +8,11 @@
     obs, r, term, trunc, info = env.step(a14)     # ONE physics step; a14 = 6 left joints, left grip, 6 right, right grip
 
 Gripper action follows abc_sim / deploy-anything: 1 = open, 0 = closed (scaled to the tongs-scene finger range).
-Rewards are the packages' own: 1 success, -0.5 robot (gripper / arm) touching food or, for pick, lifting the WRONG
-object, 0 other failures, else shaping <= 0.99.  reward_mode="shaped01" maps [-0.5, 1] -> [0, 1] for GRPO.
+The registered task rewards each target's first genuine tongs lift (0.5/N, retained) and current valid placement
+(0.5/N). Incidents are nonpenalized and nonterminal; every episode has a finite time limit.
 Asset locations are configured at run time only (abc_sim.asset_source); nothing here names a bucket.
+The asset's crank option retains its i2rt meshes and 39.574 mm finger travel, with standard ABC crank servo gains
+and force limits. Camera preset selection does not replace that geometry.
 """
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ import numpy as np
 
 import abc_hw
 from abc_sim.asset_source import AssetPack
+from abc_sim.physics import apply_physics_profile, resolve_physics_profile
 from abc_sim.plugins import ExternalTask, register_task
 from abc_sim.task_eval.base import TaskEvalResult
 from abc_sim.task_specs import SimTaskSpec
@@ -51,7 +54,7 @@ LAYOUT_STREAM = 7741
 # tongs twist 10.9 deg p50 in hand and bags nothing; 0.012 twists 2.7 deg; >= 0.025 plateaus at 0.7-1.0 deg (rigid)
 # with both breads bagged.  0.05 = the value of the calibrated per-episode replays.
 TONGS_PAD_TORSION = 0.05
-# Shared YAM servo: fleet-identified gains and command delay, with the i2rt nominal pinch-force target.
+# Linear YAM servo: fleet-identified gains and command delay, with the i2rt nominal pinch-force target.
 # grip_force is the single-actuator cap for two coupled jaws; its default 100 N gives an ideal 50 N per jaw
 # under symmetric static contact. Override with task_kwargs grip_kp / grip_kv / grip_force / grip_delay_s
 # (0 = no delay).
@@ -258,20 +261,67 @@ def _strict_tongs_grasp(ev, hold_steps: int):
     return ev
 
 
-def _install_station_hook(variant) -> None:
+def _install_station_hook(variant, physical_gripper: str) -> None:
     """Make the pack's robot_v4.attach_robot also graft the standard abc_sim station cameras and apply the one-model
     hardware variant (abc_hw.compose) on the scene spec, before the package compiles it."""
     import robot_v4
 
     orig = getattr(robot_v4.attach_robot, "_abc_orig", robot_v4.attach_robot)
 
-    def attach_robot(scene, *a, **k):
-        out = orig(scene, *a, **k)
-        abc_hw.compose(scene, variant)
+    def attach_robot(scene, gripper="linear", station="yam-40"):
+        if gripper != physical_gripper:
+            raise ValueError(f"asset robot={gripper!r} conflicts with physical gripper={physical_gripper!r}")
+        out = orig(scene, gripper, station)
+        if gripper == "crank":
+            _validate_asset_crank(scene)
+        abc_hw.compose(scene, variant, physical_gripper=physical_gripper)
         return out
 
     attach_robot._abc_orig = orig
     robot_v4.attach_robot = attach_robot
+
+
+def _validate_asset_crank(spec) -> None:
+    """Require the asset's actual crank fingertip collision meshes before applying crank servo settings."""
+    for arm in ("left", "right"):
+        for side in ("left", "right"):
+            name = f"{arm}_tip_{side}_pad"
+            geom = spec.geom(name)
+            if geom is None or geom.meshname != f"crank_tip_{side}":
+                raise ValueError(f"asset crank robot is missing its physical crank fingertip mesh at {name!r}")
+
+
+def _install_gripper_hook() -> None:
+    """Keep the reference crank servo through the asset's reset and settling steps."""
+    import bread_tasks as BT
+
+    original = getattr(BT.BreadTask._setup_gripper, "_abc_orig", BT.BreadTask._setup_gripper)
+
+    def setup_gripper(task, model):
+        if task.robot == "crank":
+            task._gids = [i for i, name in enumerate(task._act) if name.endswith("gripper")]
+            if len(task._gids) != 2:
+                raise RuntimeError(f"expected 2 crank gripper actuators, got {task._gids}")
+            task._gn = 0
+        else:
+            original(task, model)
+
+    setup_gripper._abc_orig = original
+    BT.BreadTask._setup_gripper = setup_gripper
+
+
+def _install_physics_hook(physics_profile) -> None:
+    """Apply the requested profile after asset friction draws and before head checks or settling."""
+    import bread_env_v3 as BE3
+
+    original = getattr(BE3.BreadEnvV3._apply_friction, "_abc_orig", BE3.BreadEnvV3._apply_friction)
+
+    def apply_friction(env):
+        original(env)
+        apply_physics_profile(env.model, physics_profile)
+
+    apply_friction._abc_orig = original
+    BE3.BreadEnvV3._apply_friction = apply_friction
 
 
 def _install_fast_hook(fast) -> None:
@@ -464,6 +514,7 @@ def _check_cameras(m, cams: dict) -> None:
 class TongsAbcEnv:
     """abc_sim env surface (abc_sim.plugins.SimEnvSurface) over one tongs package task.  step() = ONE physics step."""
 
+    physical_gripper = "linear"
     # policy key -> model camera: the standard abc_sim station cameras (or a one-model YAM hardware variant's), grafted
     # into the package scene by abc_hw at build time
     POLICY_CAMERAS = dict(abc_hw.POLICY_CAMERAS)
@@ -471,26 +522,72 @@ class TongsAbcEnv:
 
     def __init__(self, kind: str, spec: SimTaskSpec | None = None, *, seed: int = 0, prompt: str | None = None,
                  max_seconds: float = 60.0, reward_mode: str = "native", terminate_on_success: bool = True,
-                 terminate_on_failure: bool = True, task_kwargs: dict | None = None, **_ignored: Any):
+                 terminate_on_failure: bool = True, task_kwargs: dict | None = None,
+                 physics_profile=None, **_ignored: Any):
         if kind not in PACKS and kind not in ("mix", "pp"):
             raise ValueError(kind)
         self.task_name = TASKS.get(kind, kind)
         self.mode, self.kind, self.spec = kind, kind, spec
         self.fixed_prompt = prompt
         self.max_seconds = float(max_seconds)
+        if not np.isfinite(self.max_seconds) or self.max_seconds <= 0:
+            raise ValueError("max_seconds must be finite and positive")
         self.reward_mode = reward_mode
         self.term_success, self.term_failure = bool(terminate_on_success), bool(terminate_on_failure)
         self.task_kwargs = dict(task_kwargs or {})
         # one-model hardware randomization: variant_cfg / environment_factory=partial(..., variant_cfg=) / hardware_variant
         self._hw_kwargs = abc_hw.hw_kwargs(_ignored)
         self.variant = None
+        self.physics_profile = resolve_physics_profile(physics_profile)
         self.task = None
         self.prompt: str | None = None
         self.cur_step = 0
         self.seed = None
         self._build(int(seed))
 
+    def physics_profile_metadata(self) -> dict | None:
+        """Return the physics profile applied before this scene's native simulation."""
+        return None if self.physics_profile is None else self.physics_profile.to_dict()
+
+    def hardware_metadata(self) -> dict:
+        """Return realized tong-task robot hardware and actuator calibration."""
+        from abc_sim.plugins import robot_hardware_metadata
+
+        return robot_hardware_metadata(self.model, self.physical_gripper)
+
     # ---------------------------------------------------------------------------------------------- build
+    def _prepare_hardware(self, kw: dict, seed: int) -> None:
+        self.variant = abc_hw.resolve_variant(self._hw_kwargs, self.task_kwargs, seed)
+        requested = abc_hw.gripper_kind(self._hw_kwargs, self.variant)
+        robot = kw.get("robot", requested or "linear")
+        if robot not in ("linear", "crank"):
+            raise ValueError("tongs robot must be linear or crank")
+        if requested is not None and requested != robot:
+            raise ValueError(f"tongs robot={robot!r} conflicts with hardware variant gripper={requested!r}")
+        servo_keys = ("grip_kp", "grip_kv", "grip_force", "grip_delay_s")
+        if robot == "crank" and any(key in self.task_kwargs for key in servo_keys):
+            raise ValueError("crank hardware retains the original ABC gripper servo and has no fitted grip_* overrides")
+        self.physical_gripper = kw["robot"] = robot
+        if robot == "linear":
+            for key, default in zip(servo_keys, (GRIP_KP, GRIP_KV, GRIP_FORCE, GRIP_DELAY_S), strict=True):
+                kw[key] = float(self.task_kwargs.get(key, default))
+        _install_station_hook(self.variant, robot)
+        _install_gripper_hook()
+
+    def _configure_gripper(self) -> None:
+        model = self.task.model
+        if self.physical_gripper == "crank":
+            gids = [i for i in range(model.nu) if model.actuator(i).name.endswith("gripper")]
+            if len(gids) != 2:
+                raise RuntimeError(f"expected 2 crank gripper actuators, got {gids}")
+            delay = 0.0
+        else:
+            gids = _set_gripper_servo(model, float(self.task_kwargs.get("grip_kp", GRIP_KP)),
+                                     float(self.task_kwargs.get("grip_kv", GRIP_KV)),
+                                     float(self.task_kwargs.get("grip_force", GRIP_FORCE)))
+            delay = float(self.task_kwargs.get("grip_delay_s", GRIP_DELAY_S))
+        self._gdelay = abc_hw.GripperDelay(gids, delay, float(model.opt.timestep))
+
     def _build(self, seed: int) -> None:
         if self.mode == "pp":
             return self._build_pp(seed)
@@ -501,11 +598,8 @@ class TongsAbcEnv:
         _use_pack(self.kind)
         kw = {k: v for k, v in self.task_kwargs.items() if k not in _ENV_KEYS}
         kw["max_seconds"] = self.max_seconds
-        self.variant = abc_hw.resolve_variant(self._hw_kwargs, self.task_kwargs, seed)
-        grip = abc_hw.gripper_kind(self._hw_kwargs, self.variant)
-        if grip is not None:
-            kw.setdefault("robot", grip)
-        _install_station_hook(self.variant)
+        self._prepare_hardware(kw, seed)
+        _install_physics_hook(self.physics_profile)
         _install_torsion_hook(self.task_kwargs.get("tongs_pad_torsion", TONGS_PAD_TORSION))
         rl = self.task_kwargs.get("replay_layout") if self.kind == "bag" else None
         _install_replay_hook(_replay_lay(rl, self.task_kwargs.get("replay_tex_dir")) if rl else None)
@@ -530,10 +624,7 @@ class TongsAbcEnv:
             t.evaluator, t.last = ev, ev.evaluate_model_data(t.model, t.data)
             self.task = t
         _check_cameras(self.task.model, self.POLICY_CAMERAS)
-        gids = _set_gripper_servo(self.task.model, float(self.task_kwargs.get("grip_kp", GRIP_KP)),
-                                  float(self.task_kwargs.get("grip_kv", GRIP_KV)), float(self.task_kwargs.get("grip_force", GRIP_FORCE)))
-        self._gdelay = abc_hw.GripperDelay(gids, float(self.task_kwargs.get("grip_delay_s", GRIP_DELAY_S)),
-                                           float(self.task.model.opt.timestep))
+        self._configure_gripper()
         self._finish_build(seed)
 
     def _build_pp(self, seed: int) -> None:
@@ -546,11 +637,8 @@ class TongsAbcEnv:
             if pre not in PP_PRESET:
                 raise ValueError(f"preset must be one of {sorted(PP_PRESET)}")
             kw.setdefault("dest", PP_PRESET[pre])
-        self.variant = abc_hw.resolve_variant(self._hw_kwargs, self.task_kwargs, seed)
-        grip = abc_hw.gripper_kind(self._hw_kwargs, self.variant)
-        if grip is not None:
-            kw.setdefault("robot", grip)
-        _install_station_hook(self.variant)
+        self._prepare_hardware(kw, seed)
+        _install_physics_hook(self.physics_profile)
         _install_torsion_hook(self.task_kwargs.get("tongs_pad_torsion", TONGS_PAD_TORSION))
         _install_replay_hook(None)
         fast = _fast_opt(self.task_kwargs, default=True)      # tongs_pick_place: fast by default
@@ -560,16 +648,14 @@ class TongsAbcEnv:
         self.task = recep.classes()[2](seed=seed, **kw)
         self.kind = self.task.directive["dest"]
         _check_cameras(self.task.model, self.POLICY_CAMERAS)
-        gids = _set_gripper_servo(self.task.model, float(self.task_kwargs.get("grip_kp", GRIP_KP)),
-                                  float(self.task_kwargs.get("grip_kv", GRIP_KV)), float(self.task_kwargs.get("grip_force", GRIP_FORCE)))
-        self._gdelay = abc_hw.GripperDelay(gids, float(self.task_kwargs.get("grip_delay_s", GRIP_DELAY_S)),
-                                           float(self.task.model.opt.timestep))
+        self._configure_gripper()
         self._finish_build(seed)
 
     def _finish_build(self, seed: int) -> None:
         self.layout_info = self._scatter(seed)
         t = self.task
-        _strict_tongs_grasp(t.evaluator, int(round(float(self.task_kwargs.get("grasp_hold_s", 0.5)) / float(t.model.opt.timestep))))
+        if self.mode != "pp":
+            _strict_tongs_grasp(t.evaluator, int(round(float(self.task_kwargs.get("grasp_hold_s", 0.5)) / float(t.model.opt.timestep))))
         t.last = t.evaluator.evaluate_model_data(t.model, t.data)
         self.seed, self.cur_step = seed, 0
         m = self.model
@@ -637,6 +723,10 @@ class TongsAbcEnv:
     @property
     def evaluator(self):
         return self.task.evaluator
+
+    @property
+    def task_runtime(self):
+        return None
 
     @property
     def directive(self) -> dict:
@@ -724,10 +814,12 @@ class TongsAbcEnv:
             mujoco.mj_step(m, d)
             ev.after_physics_step(m, d)
             self.cur_step += 1
-            if self._done():
+            if self._done() or float(d.time - self.task.t0) >= self.max_seconds:
                 break
 
     def _done(self) -> bool:
+        if self.mode == "pp":
+            return False
         ev = self.evaluator
         return bool((ev.ever_success and self.term_success) or (ev.failures and self.term_failure))
 
@@ -740,26 +832,34 @@ class TongsAbcEnv:
         return self._obs(), float(info["task_reward"]), terminated, truncated, info
 
     def _map_reward(self, r: float) -> float:
+        if self.mode == "pp":
+            return r
         return (r + 0.5) / 1.5 if self.reward_mode == "shaped01" else r
 
     def evaluate_task(self) -> TaskEvalResult:
         r = self.evaluator.evaluate_model_data(self.model, self.data)
         rew = np.asarray(r.reward, np.float32).reshape(-1)
         return TaskEvalResult(reward=np.asarray([self._map_reward(float(rew[0]))], np.float32),
-                              success=np.asarray(r.success, bool).reshape(-1), metrics=dict(r.metrics))
+                              success=np.asarray(r.success, bool).reshape(-1),
+                              metrics=dict(r.metrics, task_terminated=self._done()))
 
     def _info(self, res=None) -> dict:
         res = res if res is not None else self.evaluator.evaluate_model_data(self.model, self.data)
         met = dict(res.metrics)
         r = self._map_reward(float(np.asarray(res.reward).reshape(-1)[0]))
         ok = bool(np.asarray(res.success).reshape(-1)[0])
-        failed = bool(self.evaluator.failures)
+        failed = self.mode != "pp" and bool(self.evaluator.failures)
         t = float(self.data.time - self.task.t0)
-        met.update(ever_failed=failed, fail_reason=";".join(str(f.get("why")) for f in self.evaluator.failures) or None, reward=r, directive=self.directive, prompt=self.prompt, subtask=self.kind,
+        met.update(ever_failed=failed, fail_reason=(";".join(str(f.get("why")) for f in self.evaluator.failures) or None) if failed else None,
+                   task_terminated=self._done(), reward=r, directive=self.directive, prompt=self.prompt, subtask=self.kind,
                    task=self.task_name, seed=self.seed)
         return dict(task_reward=r, task_success=ok, task_failed=failed, task_eval=met, episode_step=self.cur_step,
-                    subtask=self.kind,
-                    sim_time=t, time_limit_reached=t >= self.max_seconds, tongs_grasped=bool(met.get("tongs_grasp_stable")), tongs_touched=bool(met.get("tongs_touched")),
+                    subtask=self.kind, physical_gripper=self.physical_gripper,
+                    station_camera_variant=None if self.variant is None else self.variant.name,
+                    sim_time=t, time_limit_reached=t >= self.max_seconds,
+                    tongs_grasped=(any(met.get("tongs_grasp_now", {}).values()) if self.mode == "pp"
+                                   else bool(met.get("tongs_grasp_stable"))),
+                    tongs_touched=any(met.get("tongs_grasp_ever", {}).values()),
                     robot_touch_failure=bool(met.get("robot_touch_failure")))
 
     def _obs(self) -> dict:
@@ -784,13 +884,14 @@ class TongsAbcEnv:
 # ======================================================================================================== registration
 def _factory(kind: str):
     def make(*, task=None, prompt=None, seed=0, max_episode_steps=None, terminate_on_success=True,
-             terminate_on_failure=True, reward_mode="native", task_kwargs=None, max_seconds=None, **_ignored):
+             terminate_on_failure=True, reward_mode="native", task_kwargs=None, max_seconds=None,
+             physics_profile=None, **_ignored):
         if max_seconds is None:   # max_episode_steps counts physics steps (timestep 2 ms) when given
             max_seconds = 60.0 if not max_episode_steps else float(max_episode_steps) * 0.002
         return TongsAbcEnv(kind, task if isinstance(task, SimTaskSpec) else None, seed=int(seed or 0),
                            prompt=prompt, max_seconds=max_seconds, reward_mode=reward_mode,
                            terminate_on_success=terminate_on_success, terminate_on_failure=terminate_on_failure,
-                           task_kwargs=task_kwargs, **abc_hw.hw_kwargs(_ignored))
+                           task_kwargs=task_kwargs, physics_profile=physics_profile, **abc_hw.hw_kwargs(_ignored))
     return make
 
 
@@ -819,7 +920,7 @@ def register(replace: bool = True) -> None:
                            description=desc)
         packs = (PACKS[kind],) if kind in PACKS else tuple(PACKS[k] for k in PP_PACKS) if kind == "pp" else tuple(PACKS.values())
         register_task(ExternalTask(env_task=env_task, specs=(spec,), env_factory=_factory(kind),
-                                   assets=packs, description=desc), replace=replace)
+                                   assets=packs, description=desc, provides_task_evaluation=True), replace=replace)
     for old in ("tongs_bread_bag", "tongs_bread_place", "tongs_pick"):     # superseded by tongs_pick_place
         from abc_sim.plugins import unregister_task
         unregister_task(old)
