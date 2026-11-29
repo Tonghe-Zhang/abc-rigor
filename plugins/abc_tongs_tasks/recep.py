@@ -134,7 +134,7 @@ def classes():
             if self.dest == "bowl" and not bowl_dir:
                 raise ValueError("bowl destination needs bowl_dir (place pack code/sim4/bowls)")
             self.bowl_dir = bowl_dir
-            k = int(n_targets) if n_targets else int(R["objects"].choice(N_TARGETS))
+            k = int(n_targets) if n_targets is not None else int(R["objects"].choice(N_TARGETS))
             if not 1 <= k <= 3:
                 raise ValueError("n_targets must be 1..3")
             ro = R["objects"]

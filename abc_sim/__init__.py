@@ -293,6 +293,8 @@ def make_env(
                 terminate_on_failure=terminate_on_failure,
                 evaluator_options=evaluator_options,
                 builder_options=builder_options,
+                # one-model hardware randomization (partial(..., variant_cfg=)); only passed when given
+                **({"environment_factory": environment_factory} if environment_factory is not None else {}),
                 **kwargs,
             ), background)
         seed = kwargs.pop("seed", None)
