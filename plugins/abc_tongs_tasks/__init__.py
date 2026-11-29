@@ -234,7 +234,7 @@ def _strict_tongs_grasp(ev, hold_steps: int):
         tsup = bool(tcont & set(BR.SUPPORT)) or any(BR._bread(c) for c in tcont)
         up = float(d.xpos[ev.tongs_root][2]) > ev.tz_rest + ev.tlift
         ev.stable_run = ev.stable_run + 1 if (ev.held and any(ev.grasp_now.values()) and not tsup and up) else 0
-        if ev.stable_run >= hold_steps:
+        if ev.stable_run >= max(1, int(hold_steps)):
             ev.grasp_stable = True
 
     def _reward():
@@ -317,6 +317,8 @@ def _fast_opt(task_kwargs: dict, default=False):
         return True
     if v in ("0", "false", "no", "off"):
         return False
+    if v:
+        raise ValueError(f"ABC_TONGS_FAST={v!r}: use 1/true/yes/on, heads or 0/false/no/off")
     return default
 
 
@@ -478,7 +480,7 @@ class TongsAbcEnv:
         self.term_success, self.term_failure = bool(terminate_on_success), bool(terminate_on_failure)
         self.task_kwargs = dict(task_kwargs or {})
         # one-model hardware randomization: variant_cfg / environment_factory=partial(..., variant_cfg=) / hardware_variant
-        self._hw_kwargs = {k: _ignored[k] for k in ("variant_cfg", "environment_factory", "hardware_variant") if k in _ignored}
+        self._hw_kwargs = abc_hw.hw_kwargs(_ignored)
         self.variant = None
         self.task = None
         self.prompt: str | None = None
@@ -687,7 +689,7 @@ class TongsAbcEnv:
 
     # ---------------------------------------------------------------------------------------------- env surface
     def reset(self, seed: int | None = None, options: dict | None = None, randomize: bool = True):
-        seed = int(self.seed if (seed is None or not randomize) else seed)
+        seed = abc_hw.next_seed(self, seed, randomize)
         if self.task is None or seed != self.seed or self.cur_step > 0:
             self._build(seed)
         return self._obs(), self._info()
@@ -712,15 +714,18 @@ class TongsAbcEnv:
             mujoco.mj_step(m, d)
             ev.after_physics_step(m, d)
             self.cur_step += 1
-            if ev.terminated:
+            if self._done():
                 break
+
+    def _done(self) -> bool:
+        ev = self.evaluator
+        return bool((ev.ever_success and self.term_success) or (ev.failures and self.term_failure))
 
     def step(self, action, render_obs: bool = True):
         self.apply_action(action, 1)
         res = self.task.last = self.evaluator.evaluate_model_data(self.model, self.data)
         info = self._info(res)
-        ev = self.evaluator
-        terminated = bool((ev.ever_success and self.term_success) or (ev.failures and self.term_failure))
+        terminated = self._done()
         truncated = (not terminated) and bool(info["time_limit_reached"])
         return self._obs(), float(info["task_reward"]), terminated, truncated, info
 
@@ -775,7 +780,7 @@ def _factory(kind: str):
         return TongsAbcEnv(kind, task if isinstance(task, SimTaskSpec) else None, seed=int(seed or 0),
                            prompt=prompt, max_seconds=max_seconds, reward_mode=reward_mode,
                            terminate_on_success=terminate_on_success, terminate_on_failure=terminate_on_failure,
-                           task_kwargs=task_kwargs)
+                           task_kwargs=task_kwargs, **abc_hw.hw_kwargs(_ignored))
     return make
 
 
@@ -787,8 +792,8 @@ _SPEC_TEXT = {
            ("tongs pick place", "tongs pick anything place anywhere", "tongs pick and place", "tongs bread bag"),
            "tongs pick & place (mujoco 4): grab the tongs, pick up 1-3 named objects (real2sim breads upweighted, "
            "else real catalogue objects) among 2-4 distractors of other classes and put them into the real2sim flex "
-           "paper bag (50%), an empty tray (25%) or a scanned bowl (25%); the env prompt names targets + receptacle; "
-           "task_kwargs preset=bag|tray|bowl, n_targets=1..3"),
+           "paper bag (50%; rigid box proxy in the default fast mode), an empty tray (25%) or a scanned bowl (25%); the "
+           "env prompt names targets + receptacle; task_kwargs dest (or preset)=bag|tray|bowl, n_targets=1..3, fast"),
     "mix": ("Use the tongs to pick up the named object and place it as instructed",
             ("tongs pick place", "tongs pick anything place anywhere", "tongs pick and place"),
             "tongs pick anything / place anywhere (mujoco 4): per seed 50% bread -> paper bag, 25% bread placed "

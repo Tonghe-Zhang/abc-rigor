@@ -597,7 +597,7 @@ class CapAbcEnv:
         self.cur_step, self.seed, self.scene = 0, None, None
         self.model = self.data = None
         # one-model hardware randomization: variant_cfg / environment_factory=partial(..., variant_cfg=) / hardware_variant
-        self._hw_kwargs = {k: _ignored[k] for k in ("variant_cfg", "environment_factory", "hardware_variant") if k in _ignored}
+        self._hw_kwargs = abc_hw.hw_kwargs(_ignored)
         self.variant = None
         self._build(int(seed))
 
@@ -690,7 +690,7 @@ class CapAbcEnv:
 
     # ---------------------------------------------------------------------------------------------- env surface
     def reset(self, seed: int | None = None, options: dict | None = None, randomize: bool = True):
-        seed = int(self.seed if (seed is None or not randomize) else seed)
+        seed = abc_hw.next_seed(self, seed, randomize)
         self._build(seed)
         return self._obs(), self._info()
 
@@ -717,14 +717,17 @@ class CapAbcEnv:
             mujoco.mj_step(m, d)
             ev.after_physics_step(m, d)
             self.cur_step += 1
-            if ev.terminated:
+            if self._done():
                 break
+
+    def _done(self) -> bool:
+        ev = self.evaluator
+        return bool((ev.ever_success and self.term_success) or (ev.failures and self.term_failure))
 
     def step(self, action, render_obs: bool = True):
         self.apply_action(action, 1)
         info = self._info()
-        ev = self.evaluator
-        terminated = bool((ev.ever_success and self.term_success) or (ev.failures and self.term_failure))
+        terminated = self._done()
         truncated = (not terminated) and bool(info["time_limit_reached"])
         return self._obs(), float(info["task_reward"]), terminated, truncated, info
 
@@ -788,7 +791,7 @@ def _make(*, task=None, prompt=None, seed=0, max_episode_steps=None, terminate_o
         max_seconds = 60.0 if not max_episode_steps else float(max_episode_steps) * 0.002
     return CapAbcEnv(task if isinstance(task, SimTaskSpec) else None, seed=int(seed or 0), prompt=prompt,
                      max_seconds=max_seconds, reward_mode=reward_mode, terminate_on_success=terminate_on_success,
-                     terminate_on_failure=terminate_on_failure, task_kwargs=task_kwargs)
+                     terminate_on_failure=terminate_on_failure, task_kwargs=task_kwargs, **abc_hw.hw_kwargs(_ignored))
 
 
 def register(replace: bool = True) -> None:

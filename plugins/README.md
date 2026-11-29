@@ -9,7 +9,7 @@ Assets are not in git: they are downloaded on demand from `ABC_SIM_ASSET_SOURCE`
 | `tongs_pick_place` | use the tongs to move 1-3 target objects into a receptacle (details below) |
 | `open_cap` | unscrew the caps of 1 or 2 named containers (jars / bottles / tethered caps; details below) |
 
-`abc_hw.py` puts every plugin scene on the standard abc_sim station, read at runtime from task `empty`:
+`abc_hw.py` puts every plugin scene on the standard abc_sim station, read at runtime from task `drawer` (`abc_hw.CAMERA_REFERENCE_TASK`):
 the top / wrist camera bodies are grafted from it, the table box and the photo walls / planes are fitted to its
 `play_table` footprint and `abc_sim.background._SCENE`, and the arm mounts, joint ranges, arm actuator gains and the
 gripper gravity compensation are copied from it. Then one-model's `YamVariant(variant).compose(spec)` applies, so
@@ -82,7 +82,7 @@ tongs task. Each seed draws:
 Bread into a bag is the most likely scene. The prompts are compositional, for example "Grab the tongs and use them to
 move the bagel and the red block into the bowl". Reward: targets inside the receptacle. Lifting a distractor with the
 tongs is a failure (`distractor*_picked_wrong_object`, -0.5), and so is any robot touch, as in the bag task.
-task_kwargs `dest` ("bag" / "tray" / "bowl") and `n_targets` pin the draw. `tongs_bread_bag` has been removed:
+task_kwargs `dest` ("bag" / "tray" / "bowl"; `preset` is an alias) and `n_targets` (1-3) pin the draw. `tongs_bread_bag` has been removed:
 it is the bag / bread case of this task.
 
 ### Fast mode (`fast`, ON by default for `tongs_pick_place`): ~50x faster tongs physics, slightly weaker holds
@@ -128,3 +128,16 @@ of the per-target scores (1 once that lid has landed on the table, otherwise pin
 progress + unmount 0.2); success (1.0, terminate) = every target landed. Unmounting a non-target is -0.5; a target
 knocked over or a lid off the table is 0. task_kwargs `k`, `k_choices`, `target` (k = 1) or `targets=[i, j]` pin the
 draw. Metrics: `targets`, `n_landed`, `per_target`. e2e `plugins/e2e/cap_k2.py`.
+
+### Env surface notes (all plugin tasks)
+
+- `env.step` / `apply_action(a, physics_steps=1)` advance native 2 ms physics steps (stock tasks step 17 substeps
+  per `env.step`). `make_env(..., max_episode_steps=N)` therefore means N x 2 ms; pass `max_seconds` to set the
+  episode length directly.
+- `reset(seed=s)` builds scene `s`; `reset()` (no seed) draws a fresh scene seed from the env's own generator, as
+  the stock env does; `reset(randomize=False)` restarts the current scene.
+- A multi-step `apply_action` stops early only when the env terminates under its `terminate_on_success` /
+  `terminate_on_failure` settings.
+- one-model hardware randomization reaches the plugin scenes: `variant_cfg=`, `hardware_variant=` and
+  `environment_factory=partial(..., variant_cfg=...)` are all forwarded by `make_env`.
+- `ABC_TONGS_FAST` accepts 1/true/yes/on, heads, 0/false/no/off; any other value raises.

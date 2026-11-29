@@ -331,6 +331,28 @@ GRIP_KP, GRIP_KV, GRIP_FORCE = 5000.0, 50.0, 40.0
 GRIP_DELAY_S = 2.0 / 30.0
 
 
+HW_KEYS = ("variant_cfg", "environment_factory", "hardware_variant")
+
+
+def hw_kwargs(kwargs: dict) -> dict:
+    """The one-model hardware-randomization keyword arguments (``HW_KEYS``) present in ``kwargs``."""
+    return {k: kwargs[k] for k in HW_KEYS if kwargs.get(k) is not None}
+
+
+def next_seed(env, seed, randomize: bool) -> int:
+    """Plugin ``reset`` seed rule, matching MuJoCoYAMEnv: an explicit seed is used; ``seed=None`` draws a fresh scene
+    seed from the env's own generator (seeded by the construction seed, so a run is reproducible); ``randomize=False``
+    keeps the current scene."""
+    if not randomize and env.seed is not None:
+        return int(env.seed)
+    if seed is not None:
+        return int(seed)
+    rng = getattr(env, "_seed_rng", None)
+    if rng is None:
+        rng = env._seed_rng = np.random.default_rng([0 if env.seed is None else int(env.seed), 90211])
+    return int(rng.integers(0, 2**31 - 1))
+
+
 def set_gripper_servo(m: mujoco.MjModel, kp: float, kv: float, fmax: float, act_ids=None) -> list[int]:
     """Position servo ``kp`` / ``kv`` with force cap ``fmax`` (<= 0: none) on every ``*_gripper`` actuator (or
     ``act_ids``) of the compiled model; returns the actuator ids."""
@@ -445,6 +467,6 @@ def camera_sizes(variant, default: tuple[int, int]) -> dict[str, tuple[int, int]
     return out
 
 
-__all__ = ["GRIP_DELAY_S", "GRIP_FORCE", "GRIP_KP", "GRIP_KV", "GripperDelay", "POLICY_CAMERAS", "set_gripper_servo", "camera_reference_xml", "camera_sizes", "compose", "gripper_kind", "reference_xml",
+__all__ = ["GRIP_DELAY_S", "GRIP_FORCE", "GRIP_KP", "GRIP_KV", "GripperDelay", "HW_KEYS", "hw_kwargs", "next_seed", "POLICY_CAMERAS", "set_gripper_servo", "camera_reference_xml", "camera_sizes", "compose", "gripper_kind", "reference_xml",
            "resolve_variant",
            "standardize"]
