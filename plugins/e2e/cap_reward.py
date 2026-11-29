@@ -1,7 +1,7 @@
 """e2e: open_cap reward stages through abc_sim.make_env (harness lid placement only, test-side)."""
 # run with PYTHONPATH=<abc-rigor>:<abc-rigor>/plugins and ABC_SIM_PLUGINS=abc_cap_tasks:register
 import mujoco, abc_sim, numpy as np
-env = abc_sim.make_env("open_cap", render_cameras=False)
+env = abc_sim.make_env("open_cap", render_cameras=False, task_kwargs=dict(k=1))
 def inner(e):
     while not hasattr(e, "evaluator"): e = getattr(e, "env", None) or getattr(e, "_env")
     return e

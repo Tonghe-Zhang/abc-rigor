@@ -65,6 +65,13 @@ PROMPTS = (
     "Remove the {lid} from {obj}", "Unscrew {obj} and lift the {lid} off", "Open {obj} by unscrewing its {lid}",
     "Hold {obj} and twist its {lid} off",
 )
+# k = 2 named targets (either order counts); {la}/{lb} are each container's own lid word
+PROMPTS2 = (
+    "Open {a} and {b}", "Unscrew the {la} of {a} and the {lb} of {b}", "Take the {la} off {a} and the {lb} off {b}",
+    "Remove the {la} from {a} and the {lb} from {b}", "Open both {a} and {b}", "Twist off the {la} of {a} and the {lb} of {b}",
+    "Open {a} and {b} by unscrewing them", "Unscrew {a} and {b} and lift their tops off",
+)
+K_CHOICES = (1, 2)      # number of named targets, drawn uniformly per seed
 
 
 # ======================================================================================================== pack + build
@@ -380,10 +387,17 @@ def phrase(items: list[dict], k: int) -> str:
 
 # ======================================================================================================== evaluator
 class CapEvaluator:
-    """Per-physics-step lid tracker for every container; reward / success / failures for the target."""
+    """Per-physics-step lid tracker for every container; reward / success / failures for the k named targets.
 
-    def __init__(self, m: mujoco.MjModel, cs: list[dict], target: int, table_z: float):
-        self.cs, self.target, self.table_z = cs, int(target), float(table_z)
+    Each target scores the single-target shaping (or 1 once its lid has landed); the reward is their mean, success =
+    every target landed.  Opening a non-target is a robot failure (-0.5); a target knocked over / lid off table is 0."""
+
+    def __init__(self, m: mujoco.MjModel, cs: list[dict], targets, table_z: float):
+        targets = [int(t) for t in np.atleast_1d(targets)]
+        if not targets or len(set(targets)) != len(targets):
+            raise ValueError(f"open_cap: targets must be distinct, got {targets}")
+        self.cs, self.targets, self.table_z = cs, targets, float(table_z)
+        self.target = targets[0]                 # back-compat (k = 1 callers)
         names = [m.body(b).name for b in range(m.nbody)]
         self.robot = np.array([n.startswith(("left_", "right_", "pad_left", "pad_right")) for n in names])
         self.pads = {arm: {m.body(f"pad_{arm}_tip_left").id, m.body(f"pad_{arm}_tip_right").id}
@@ -408,12 +422,40 @@ class CapEvaluator:
         self.free = np.zeros(n, bool)
         self.seat = [None] * n
         self.z0 = np.zeros(n)
-        self.touch_lid = self.pinch_lid = self.hold_jar = False
-        self.nland = 0
-        self.landed = False
+        k = len(self.targets)
+        self.touch = np.zeros(k, bool)
+        self.pinch = np.zeros(k, bool)
+        self.hold = np.zeros(k, bool)
+        self.nland_t = np.zeros(k, int)
+        self.landed_t = np.zeros(k, bool)
         self.failures: list[dict] = []
         self.ever_success = False
         self.dt = None
+
+    # k = 1 views (older callers / e2e scripts poke these)
+    @property
+    def landed(self) -> bool:
+        return bool(self.landed_t.all())
+
+    @property
+    def pinch_lid(self) -> bool:
+        return bool(self.pinch[0])
+
+    @pinch_lid.setter
+    def pinch_lid(self, v):
+        self.pinch[0] = bool(v)
+
+    @property
+    def hold_jar(self) -> bool:
+        return bool(self.hold[0])
+
+    @hold_jar.setter
+    def hold_jar(self, v):
+        self.hold[0] = bool(v)
+
+    @property
+    def touch_lid(self) -> bool:
+        return bool(self.touch[0])
 
     def _rel(self, d, c):
         Rj = d.xmat[c["bid"]].reshape(3, 3)
@@ -436,7 +478,6 @@ class CapEvaluator:
         b1 = m.geom_bodyid[d.contact.geom1[:nc]]
         b2 = m.geom_bodyid[d.contact.geom2[:nc]]
         pairs = set(zip(b1.tolist(), b2.tolist())) | set(zip(b2.tolist(), b1.tolist()))
-        tgt = self.cs[self.target]
         for i, c in enumerate(self.cs):
             th, p, cz = self._rel(d, c)
             dth = (th - self.prev[i] + np.pi) % (2 * np.pi) - np.pi
@@ -449,35 +490,39 @@ class CapEvaluator:
             self.nfree[i] = 0 if (touching or not off) else self.nfree[i] + 1
             if self.nfree[i] * self.dt >= DT_FREE and not self.free[i]:
                 self.free[i] = True
-                if i != self.target:
+                if i not in self.targets:
                     self._fail(f"opened_wrong_container:{c['body'][4:]}", robot=True)
-        lid_hits = {b for (a, b) in pairs if a == tgt["lid_bid"]}
-        jar_hits = {b for (a, b) in pairs if a == tgt["bid"]}
-        if any(self.robot[b] for b in lid_hits):
-            self.touch_lid = True
-        pinch = [arm for arm, pd in self.pads.items() if pd <= lid_hits]
-        hold = [arm for arm, pd in self.pads.items() if pd <= jar_hits]
-        self.pinch_lid |= bool(pinch)
-        self.hold_jar |= bool(hold) and (not pinch or bool(set(hold) - set(pinch)))
-        if self.free[self.target] and not self.landed:
-            lid = tgt["lid_bid"]
-            v = np.zeros(6)
-            mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_BODY, lid, v, 0)
-            still = float(np.linalg.norm(v[3:])) < V_LAND
-            released = not any(self.robot[b] for b in lid_hits)
-            off_jar = not any(g in lid_hits for g in tgt["group"])
-            g1, g2 = d.contact.geom1[:nc], d.contact.geom2[:nc]
-            on_table = tgt["family"] == "tethered" or any(
-                (b1[k] == lid and g2[k] in self.table_geoms) or (b2[k] == lid and g1[k] in self.table_geoms)
-                for k in range(nc))
-            self.nland = self.nland + 1 if (still and released and off_jar and on_table) else 0
-            if self.nland * self.dt >= DT_LAND:
-                self.landed = self.ever_success = True
-            elif tgt["family"] != "tethered" and self.table_top is not None and d.xipos[lid][2] < self.table_top - 0.05:
-                self._fail("lid_off_table")
-        Rj = d.xmat[tgt["bid"]].reshape(3, 3)
-        if not self.free[self.target] and (Rj[2, 2] < 0.5 or d.xpos[tgt["bid"]][2] < self.table_z - 0.05):
-            self._fail("target_knocked_over")
+        g1, g2 = d.contact.geom1[:nc], d.contact.geom2[:nc]
+        for j, t in enumerate(self.targets):
+            tgt = self.cs[t]
+            lid_hits = {b for (a, b) in pairs if a == tgt["lid_bid"]}
+            jar_hits = {b for (a, b) in pairs if a == tgt["bid"]}
+            if any(self.robot[b] for b in lid_hits):
+                self.touch[j] = True
+            pinch = [arm for arm, pd in self.pads.items() if pd <= lid_hits]
+            hold = [arm for arm, pd in self.pads.items() if pd <= jar_hits]
+            self.pinch[j] |= bool(pinch)
+            self.hold[j] |= bool(hold) and (not pinch or bool(set(hold) - set(pinch)))
+            if self.free[t] and not self.landed_t[j]:
+                lid = tgt["lid_bid"]
+                v = np.zeros(6)
+                mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_BODY, lid, v, 0)
+                still = float(np.linalg.norm(v[3:])) < V_LAND
+                released = not any(self.robot[b] for b in lid_hits)
+                off_jar = not any(g in lid_hits for g in tgt["group"])
+                on_table = tgt["family"] == "tethered" or any(
+                    (b1[q] == lid and g2[q] in self.table_geoms) or (b2[q] == lid and g1[q] in self.table_geoms)
+                    for q in range(nc))
+                self.nland_t[j] = self.nland_t[j] + 1 if (still and released and off_jar and on_table) else 0
+                if self.nland_t[j] * self.dt >= DT_LAND:
+                    self.landed_t[j] = True
+                    self.ever_success = bool(self.landed_t.all())
+                elif (tgt["family"] != "tethered" and self.table_top is not None
+                      and d.xipos[lid][2] < self.table_top - 0.05):
+                    self._fail("lid_off_table")
+            Rj = d.xmat[tgt["bid"]].reshape(3, 3)
+            if not self.free[t] and (Rj[2, 2] < 0.5 or d.xpos[tgt["bid"]][2] < self.table_z - 0.05):
+                self._fail("target_knocked_over")
 
     def _fail(self, why: str, robot: bool = False):
         if not any(f["why"] == why for f in self.failures):
@@ -491,10 +536,19 @@ class CapEvaluator:
     def robot_failed(self) -> bool:
         return any(f["robot"] for f in self.failures)
 
+    def progress_of(self, j: int) -> float:
+        t = self.targets[j]
+        tw = self.max_twist[t] - np.deg2rad(TWIST_DEADBAND_DEG)      # contact jitter is not progress
+        return float(np.clip(tw / np.deg2rad(self.cs[t]["free_deg"] - TWIST_DEADBAND_DEG), 0.0, 1.0))
+
     def progress(self) -> float:
-        c = self.cs[self.target]
-        tw = self.max_twist[self.target] - np.deg2rad(TWIST_DEADBAND_DEG)      # contact jitter is not progress
-        return float(np.clip(tw / np.deg2rad(c["free_deg"] - TWIST_DEADBAND_DEG), 0.0, 1.0))
+        return float(np.mean([self.progress_of(j) for j in range(len(self.targets))]))
+
+    def target_score(self, j: int) -> float:
+        if self.landed_t[j]:
+            return 1.0
+        return float(W_PINCH * self.pinch[j] + W_HOLD * self.hold[j] + W_TWIST * self.progress_of(j)
+                     + W_UNMOUNT * bool(self.free[self.targets[j]]))
 
     def evaluate(self) -> TaskEvalResult:
         if self.ever_success:
@@ -504,16 +558,22 @@ class CapEvaluator:
         elif self.failures:
             r = 0.0
         else:
-            r = (W_PINCH * self.pinch_lid + W_HOLD * self.hold_jar + W_TWIST * self.progress()
-                 + W_UNMOUNT * bool(self.free[self.target]))
-        t = self.target
-        met = dict(target=self.cs[t]["body"][4:], target_variant=self.cs[t]["variant"],
-                   twist_deg=float(np.rad2deg(self.twist[t])), max_twist_deg=float(np.rad2deg(self.max_twist[t])),
-                   free_angle_deg=self.cs[t]["free_deg"], progress=self.progress(), touched_lid=self.touch_lid,
-                   pinched_lid=self.pinch_lid, held_container=self.hold_jar, lid_free=bool(self.free[t]),
-                   lid_unmounted=bool(self.free[t]), lid_landed=self.landed,
+            r = float(np.mean([self.target_score(j) for j in range(len(self.targets))]))
+        per = [dict(target=self.cs[t]["body"][4:], target_variant=self.cs[t]["variant"],
+                    twist_deg=float(np.rad2deg(self.twist[t])), max_twist_deg=float(np.rad2deg(self.max_twist[t])),
+                    free_angle_deg=self.cs[t]["free_deg"], progress=self.progress_of(j), touched_lid=bool(self.touch[j]),
+                    pinched_lid=bool(self.pinch[j]), held_container=bool(self.hold[j]), lid_free=bool(self.free[t]),
+                    lid_landed=bool(self.landed_t[j]), score=self.target_score(j))
+               for j, t in enumerate(self.targets)]
+        met = dict(per[0])     # k = 1: identical keys to the single-target task
+        met.update(k=len(self.targets), targets=[p["target"] for p in per], per_target=per,
+                   target="+".join(p["target"] for p in per), progress=self.progress(),
+                   n_landed=int(self.landed_t.sum()), lid_landed=self.landed, lid_unmounted=bool(per[0]["lid_free"]),
                    opened=[c["body"][4:] for c, f in zip(self.cs, self.free) if f],
                    failures=[f["why"] for f in self.failures], robot_touch_failure=self.robot_failed)
+        if len(per) > 1:
+            met.update(max_twist_deg=max(p["max_twist_deg"] for p in per),
+                       lid_free=all(p["lid_free"] for p in per), lid_unmounted=all(p["lid_free"] for p in per))
         return TaskEvalResult(reward=np.asarray([r], np.float32), success=np.asarray([self.ever_success]),
                               metrics=met)
 
@@ -570,20 +630,17 @@ class CapAbcEnv:
             if missing:
                 raise RuntimeError(f"policy cameras {missing} missing from the compiled scene")
         m, d, R = self.model, self.data, sc["R"]
-        # gripper: the fleet-identified servo + transport delay (abc_hw.GRIP_*), shared with the tongs tasks.  The
-        # portable's own per-episode servo (kp 14841 / kv 74 / 30 N) is kept with task_kwargs grip_servo="portable".
+        # gripper: ONE setup for every task -- the fleet-identified servo + transport delay (abc_hw.GRIP_*), the same
+        # as the tongs tasks.  (The portable's per-episode 14841 / 74 / 30 N servo was dropped 2026-11-29: replaying the
+        # recorded 019cd8ca episode gives the same arm / gripper / lid outcome with either, and the fleet fit matches
+        # the real jaw better: 0.50 vs 0.58 mm width RMSE over 464 free-air tracks.)
         gids = self.act_ids[self.grip_idx]
-        if not hasattr(self, "_grip0") or self._grip0[0] is not m:
-            self._grip0 = (m, m.actuator_gainprm[gids].copy(), m.actuator_biasprm[gids].copy(),
-                           m.actuator_forcelimited[gids].copy(), m.actuator_forcerange[gids].copy())
-        if self.opts.get("grip_servo", "fleet") == "portable":
-            _, g0, b0, fl0, fr0 = self._grip0
-            m.actuator_gainprm[gids], m.actuator_biasprm[gids] = g0, b0
-            m.actuator_forcelimited[gids], m.actuator_forcerange[gids] = fl0, fr0
-        else:
-            abc_hw.set_gripper_servo(m, float(self.opts.get("grip_kp", abc_hw.GRIP_KP)),
-                                     float(self.opts.get("grip_kv", abc_hw.GRIP_KV)),
-                                     float(self.opts.get("grip_force", abc_hw.GRIP_FORCE)), act_ids=gids)
+        if "grip_servo" in self.opts:
+            raise ValueError("open_cap: task_kwargs grip_servo was removed; all tasks share abc_hw.GRIP_* "
+                             "(grip_kp / grip_kv / grip_force / grip_delay_s still override it)")
+        abc_hw.set_gripper_servo(m, float(self.opts.get("grip_kp", abc_hw.GRIP_KP)),
+                                 float(self.opts.get("grip_kv", abc_hw.GRIP_KV)),
+                                 float(self.opts.get("grip_force", abc_hw.GRIP_FORCE)), act_ids=gids)
         self._gdelay = abc_hw.GripperDelay(gids, float(self.opts.get("grip_delay_s", abc_hw.GRIP_DELAY_S)),
                                            float(m.opt.timestep))
         mujoco.mj_resetData(m, d)
@@ -601,16 +658,35 @@ class CapAbcEnv:
                     raise RuntimeError(f"open_cap seed {seed}: no back-edge spot for fixture {fx!r} clear of the arms")
             self.layout_info = layout.scatter(m, d, np.random.default_rng([seed, 7741]),
                                               keep=(fx,) if self.fixture_present else ())
+        # targets: task_kwargs targets=[i, j] / target=i (k = 1) / k=1|2; else k uniform over K_CHOICES (own stream, so
+        # the k = 1 target + prompt draws are unchanged from the single-target task)
         rng = np.random.default_rng([seed, 9311])
-        target = int(self.opts["target"]) if "target" in self.opts else int(rng.integers(len(self.cs)))
+        n = len(self.cs)
+        if "targets" in self.opts:
+            targets = [int(t) for t in self.opts["targets"]]
+        elif "target" in self.opts:
+            targets = [int(self.opts["target"])]
+        else:
+            kc = tuple(self.opts.get("k_choices", K_CHOICES))
+            k = int(self.opts["k"]) if "k" in self.opts else int(np.random.default_rng([seed, 9312]).choice(kc))
+            targets = [int(rng.integers(n))]
+            while len(targets) < min(k, n):
+                targets.append(int(rng.choice([i for i in range(n) if i not in targets])))
         tz = float(np.min([d.xpos[c["bid"]][2] for c in self.cs]))
-        self.evaluator = CapEvaluator(m, self.cs, target, tz)
+        self.evaluator = CapEvaluator(m, self.cs, targets, tz)
         self.evaluator.after_reset(m, d)
+        self.targets = targets
         self.seed, self.cur_step, self.t0 = seed, 0, float(d.time)
         items = [dict(noun=noun(c), y=float(d.xpos[c["bid"]][1])) for c in self.cs]
-        self.target_phrase = phrase(items, target)
-        self.prompt = self.fixed_prompt or str(rng.choice(PROMPTS)).format(
-            obj=self.target_phrase, lid=self.cs[target]["lid_word"])
+        self.target_phrases = [phrase(items, t) for t in targets]
+        self.target_phrase = " and ".join(self.target_phrases)
+        if len(targets) == 1:
+            self.prompt = self.fixed_prompt or str(rng.choice(PROMPTS)).format(
+                obj=self.target_phrases[0], lid=self.cs[targets[0]]["lid_word"])
+        else:
+            a, b = self.target_phrases[:2]
+            self.prompt = self.fixed_prompt or str(rng.choice(PROMPTS2)).format(
+                a=a, b=b, la=self.cs[targets[0]]["lid_word"], lb=self.cs[targets[1]]["lid_word"])
 
     # ---------------------------------------------------------------------------------------------- env surface
     def reset(self, seed: int | None = None, options: dict | None = None, randomize: bool = True):
