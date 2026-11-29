@@ -1,16 +1,25 @@
-"""e2e: ABC_TONGS_FAST=1 env fallback turns fast mode on; task_kwargs fast=False still overrides it.  Run with ABC_TONGS_FAST=1."""
-import os, sys, numpy as np, mujoco
+"""e2e: tongs_pick_place is fast (rigid tongs heads + rigid bag) by default; ABC_TONGS_FAST=0 or task_kwargs fast=False
+gives the calibrated flex heads + flex bag; task_kwargs fast wins over the env."""
+import os, numpy as np, mujoco
 import abc_sim
 from abc_sim.plugins import load_plugins
 load_plugins()
-# env fallback: ABC_TONGS_FAST=1 -> rigid heads + rigid bag; task_kwargs fast=False overrides it
-for kw, want_head_flex in ((dict(), False), (dict(fast=False), True)):
+CASES = ((None, dict(), False), ("0", dict(), True), ("1", dict(fast=False), True), ("0", dict(fast=True), False),
+         ("heads", dict(), False))
+for envv, kw, want_head_flex in CASES:
+    if envv is None:
+        os.environ.pop("ABC_TONGS_FAST", None)
+    else:
+        os.environ["ABC_TONGS_FAST"] = envv
     env = abc_sim.make_env("tongs_pick_place", render_cameras=False, task_kwargs=dict(preset="bag", n_targets=1, **kw))
     env.reset(seed=0)
     u = env.unwrapped if hasattr(env, "unwrapped") else env
     m = u.physics.model if hasattr(u, "physics") else u.model
     fl = [mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_FLEX, i) or "" for i in range(m.nflex)]
     hf = any(n.startswith("tongs_fh") for n in fl)
-    assert hf == want_head_flex, (kw, fl[:4])
-    print("CASE env ABC_TONGS_FAST=%s kw=%s -> head flex %s nflex %d nv %d" % (os.environ.get("ABC_TONGS_FAST"), kw, hf, m.nflex, m.nv), flush=True)
+    bag_flex = any(n and not n.startswith("tongs_fh") for n in fl)
+    assert hf == want_head_flex, (envv, kw, fl[:4])
+    # fast=True also swaps the flex bag for the rigid box; fast="heads" keeps the flex bag
+    assert bag_flex == (want_head_flex or envv == "heads"), (envv, kw, fl)
+    print("CASE ABC_TONGS_FAST=%s kw=%s -> head flex %s bag flex %s nflex %d nv %d" % (envv, kw, hf, bag_flex, m.nflex, m.nv), flush=True)
 print("E2E_OK")

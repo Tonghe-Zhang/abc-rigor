@@ -72,7 +72,8 @@ How the values were fitted:
 
 `tongs_pick_place` (`abc_tongs_tasks/recep.py`: `TongPickPlaceEnv`, `TongPPEval`, `TongPickPlaceTask`) is the one
 tongs task. Each seed draws:
-- a destination: a deformable real2sim paper bag (flex, p 0.5), a tray (p 0.25) or a scanned bowl (p 0.25);
+- a destination: a real2sim paper bag (p 0.5; rigid box in the default fast mode, deformable flex with `fast=False`),
+  a tray (p 0.25) or a scanned bowl (p 0.25);
 - 1, 2 or 3 targets with equal probability. Each target is a real2sim bread (p 0.75 with a bag, 0.5 otherwise) or a
   catalogue object of a class no other target uses;
 - 2-4 distractors (lego, markers, screws, nuts, ...), each of a class no target uses, so the prompt never has to tell
@@ -84,25 +85,27 @@ tongs is a failure (`distractor*_picked_wrong_object`, -0.5), and so is any robo
 task_kwargs `dest` ("bag" / "tray" / "bowl") and `n_targets` pin the draw. `tongs_bread_bag` has been removed:
 it is the bag / bread case of this task.
 
-### Fast mode (`fast`): ~50x faster tongs physics, slightly weaker holds
+### Fast mode (`fast`, ON by default for `tongs_pick_place`): ~50x faster tongs physics, slightly weaker holds
 
-By default the tongs tip heads are calibrated silicone tet-flex bodies (441 vertices each), and the bag is a shell
-flex. They make one 2 ms physics step cost 34-53 ms on one CPU thread, against 0.1-0.3 ms for stock abc-rigor tasks.
-Fast mode simplifies them:
-- `task_kwargs fast=True`: each flex head becomes one rigid mesh geom (`abc_tongs_tasks/fast.py`
-  `rigidify_heads`). The geom keeps the same surface, the same total mass (sum of the vertex bodies) and the same
-  fitted contact parameters. The flex bag becomes the pack's rigid box bag.
+The calibrated tongs tip heads are silicone tet-flex bodies (441 vertices each), and the real2sim bag is a shell flex.
+Together they make one 2 ms physics step cost 34-53 ms on one CPU thread, against 0.1-0.3 ms for stock abc-rigor tasks.
+`tongs_pick_place` therefore builds in fast mode by default:
+- `fast=True` (default): each flex head becomes one rigid mesh geom (`abc_tongs_tasks/fast.py` `rigidify_heads`).
+  The geom keeps the same surface, the same total mass (sum of the vertex bodies) and the same fitted contact
+  parameters. The flex bag becomes the pack's rigid box bag.
 - `fast="heads"`: rigid heads only; the flex bag is kept.
-- Or set the env `ABC_TONGS_FAST=1` (or `heads`), so deploy-anything, sky yamls and any CLI can switch it on without
-  task_kwargs plumbing. task_kwargs `fast` wins over the env.
+- `fast=False`: the full calibrated flex heads and flex bag (the high-fidelity mode).
+- The same switch works from the env `ABC_TONGS_FAST` (`1` / `heads` / `0`), so deploy-anything, sky yamls and any
+  CLI can change it without task_kwargs plumbing. Order: task_kwargs `fast`, then the env, then the default. The
+  replay-layout mode (`replay_layout`, recorded-episode scenes) stays flex by default.
 
 Measured (CPU, 1 env, mujoco 4.0.1, `e2e/fast.py`):
 
 | config | ms per env step | build + reset | nv |
 |---|---|---|---|
-| default (flex heads + flex bag) | 34-53 | ~60 s | ~3000 |
+| `fast=False` (flex heads + flex bag) | 34-53 | ~60 s | ~3000 |
 | `fast="heads"`, bag | 13-18 | 11-25 s | ~720 |
-| `fast=True`, bag / tray / bowl | 0.4-1.1 | 5-10 s | 54-78 |
+| `fast=True` (default), bag / tray / bowl | 0.4-1.1 | 5-10 s | 54-78 |
 
 What you give up (replay of the real bread episode cd198, only the heads swapped): the tongs in-hand pose is
 unchanged (tongs angle p50 57.0 vs 57.1 deg, roll within 0.6 deg). Both runs bag bread 3. Bread 4 hangs 15-25 mm lower
@@ -110,7 +113,8 @@ in the rigid tongs (start grip force 2.3 vs 8.2 N), catches the bag rim and is n
 Softer rigid-head contact (solref 0.01-0.04) didn't help, and grasps were lost at 0.02 and above, so the fitted
 contact is kept. The rigid box bag also doesn't crumple or drag.
 
-**Use `fast=True` for RL training and quick iteration; use the default for final evaluation numbers.**
+**The default `fast=True` is meant for RL training and quick iteration; report final evaluation numbers with
+`fast=False` (or `ABC_TONGS_FAST=0`).**
 Video: `/k8s-nfs/personal/guanyas/tonghez/evals_aligned_20261127/fast_mode/cd198_rigidheads_FAST1.mp4` (on the LL NFS).
 
 `e2e/policy_eval.py` runs a policy server against a task and writes `episodes.jsonl` and H.264 videos.
