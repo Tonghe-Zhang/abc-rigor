@@ -1,9 +1,9 @@
-"""abc_sim plugin: the three tongs tasks (bag / place / pick) on mujoco 4.
+"""abc_sim plugin: tongs_pick_place (tongs -> 1-3 objects -> bag / tray / bowl) on mujoco 4.
 
     ABC_SIM_PLUGINS=abc_tongs_tasks:register
     ABC_SIM_ASSET_SOURCE=<dir | s3:// prefix holding the three packs>     (or per-pack ABC_SIM_ASSET_SOURCE_<PACK>)
 
-    env = abc_sim.make_env("tongs_bread_bag", render_cameras=False)     # or tongs_bread_place / tongs_pick
+    env = abc_sim.make_env("tongs_pick_place", render_cameras=False)    # task_kwargs preset=bag|tray|bowl
     obs, info = env.reset(seed=3)          # obs["prompt"]: a seeded paraphrase naming the target
     obs, r, term, trunc, info = env.step(a14)     # ONE physics step; a14 = 6 left joints, left grip, 6 right, right grip
 
@@ -34,16 +34,17 @@ PACKS = {
     "place": AssetPack(name="bread_tongs_place", archive="bread_place_env/v2_20261126"),
     "pick": AssetPack(name="tongs_pick", archive="pick_anything_tongs/v2_20261126"),
 }
-# Two registered tasks (user design 2026-11-27):
-#   tongs_bread_bag   the real2sim bread -> paper bag task, unchanged (full tongs / bread / bag / wallpaper / table DR);
-#   tongs_pick_place  "use the tongs to pick up anything and place it anywhere": per seed one sub-task drawn from MIX
-#                     (bread + paper bag upweighted to 50%), each with its own package evaluator and DR.
-#                     task_kwargs preset="bag" | "place" | "pick" pins the sub-task; task_kwargs mix={...} reweights.
-TASKS = {"bag": "tongs_bread_bag", "mix": "tongs_pick_place"}
+# 2026-11-29 final design: ONE tongs task.  tongs_pick_place = grab the tongs, pick up 1-3 named objects (library
+# breads upweighted, real catalogue objects otherwise) + 2-4 distractors of other classes, put them into the flex
+# paper bag (p 0.5) / an empty tray (0.25) / a scanned bowl (0.25).  See recep.py.  (The older "bag" / "mix" kinds, i.e.
+# the 11-27 tongs_bread_bag and mixed tongs_pick_place, stay reachable via TongsAbcEnv(kind) but are not registered.)
+TASKS = {"pp": "tongs_pick_place"}
+PP_PACKS = ("pick", "place")
 MIX = {"bag": 0.5, "place": 0.25, "pick": 0.25}
 MIX_STREAM = 5101
 _ENV_KEYS = ("grasp_hold_s", "preset", "mix", "randomize_background", "background_dir", "background_id", "layout",
              "tongs_pad_torsion", "grip_kp", "grip_kv", "grip_force", "grip_delay_s", "replay_layout", "replay_tex_dir")
+PP_PRESET = {"bag": "bag", "tray": "tray", "bowl": "bowl"}
 LAYOUT_STREAM = 7741
 # Torsional friction (m) of the explicit gripper-pad <-> tongs pairs.  The packs hard-code 0.012 (not fitted).
 # 2026-11-27 fit on the calibrated cd198 open-loop replay (real in-hand tongs pose is rigid): torsion 0.003 lets the
@@ -333,7 +334,7 @@ def _replay_lay(path: str, tex_dir: str | None) -> dict:
 
 
 def _install_replay_hook(L: dict | None) -> None:
-    """tongs_bread_bag on a real episode's calibrated layout + assets (e.g. cd198, the layout of the successful
+    """bread -> bag ("bag" kind) on a real episode's calibrated layout + assets (e.g. cd198, the layout of the successful
     calibrated replays) instead of a sampled one.  The pack builds everything as usual (flex bag, tongs, robot), with:
     its layout draw (bread_env_v4.sample_layout_robot) returning the episode's tray / bag / tongs x, y, yaw; its tray and
     bag dims (+ bag texture) the episode's; its library breads replaced by the episode's fitted dome breads (settled
@@ -411,7 +412,7 @@ class TongsAbcEnv:
     def __init__(self, kind: str, spec: SimTaskSpec | None = None, *, seed: int = 0, prompt: str | None = None,
                  max_seconds: float = 60.0, reward_mode: str = "native", terminate_on_success: bool = True,
                  terminate_on_failure: bool = True, task_kwargs: dict | None = None, **_ignored: Any):
-        if kind not in PACKS and kind != "mix":
+        if kind not in PACKS and kind not in ("mix", "pp"):
             raise ValueError(kind)
         self.task_name = TASKS.get(kind, kind)
         self.mode, self.kind, self.spec = kind, kind, spec
@@ -431,6 +432,8 @@ class TongsAbcEnv:
 
     # ---------------------------------------------------------------------------------------------- build
     def _build(self, seed: int) -> None:
+        if self.mode == "pp":
+            return self._build_pp(seed)
         if self.mode == "mix":
             self.kind = mix_kind(seed, self.task_kwargs.get("mix"), self.task_kwargs.get("preset"))
             if hasattr(self, "_cat") and self.kind != "pick":
@@ -468,6 +471,36 @@ class TongsAbcEnv:
                                   float(self.task_kwargs.get("grip_kv", GRIP_KV)), float(self.task_kwargs.get("grip_force", GRIP_FORCE)))
         self._gdelay = abc_hw.GripperDelay(gids, float(self.task_kwargs.get("grip_delay_s", GRIP_DELAY_S)),
                                            float(self.task.model.opt.timestep))
+        self._finish_build(seed)
+
+    def _build_pp(self, seed: int) -> None:
+        from . import recep
+        _use_pack("pick")
+        kw = {k: v for k, v in self.task_kwargs.items() if k not in _ENV_KEYS}
+        kw["max_seconds"] = self.max_seconds
+        pre = self.task_kwargs.get("preset")
+        if pre is not None:
+            if pre not in PP_PRESET:
+                raise ValueError(f"preset must be one of {sorted(PP_PRESET)}")
+            kw.setdefault("dest", PP_PRESET[pre])
+        self.variant = abc_hw.resolve_variant(self._hw_kwargs, self.task_kwargs, seed)
+        grip = abc_hw.gripper_kind(self._hw_kwargs, self.variant)
+        if grip is not None:
+            kw.setdefault("robot", grip)
+        _install_station_hook(self.variant)
+        _install_torsion_hook(self.task_kwargs.get("tongs_pad_torsion", TONGS_PAD_TORSION))
+        _install_replay_hook(None)
+        kw.setdefault("bowl_dir", os.path.join(str(PACKS["place"].path()), "code", "sim4", "bowls"))
+        self.task = recep.classes()[2](seed=seed, **kw)
+        self.kind = self.task.directive["dest"]
+        _check_cameras(self.task.model, self.POLICY_CAMERAS)
+        gids = _set_gripper_servo(self.task.model, float(self.task_kwargs.get("grip_kp", GRIP_KP)),
+                                  float(self.task_kwargs.get("grip_kv", GRIP_KV)), float(self.task_kwargs.get("grip_force", GRIP_FORCE)))
+        self._gdelay = abc_hw.GripperDelay(gids, float(self.task_kwargs.get("grip_delay_s", GRIP_DELAY_S)),
+                                           float(self.task.model.opt.timestep))
+        self._finish_build(seed)
+
+    def _finish_build(self, seed: int) -> None:
         self.layout_info = self._scatter(seed)
         t = self.task
         _strict_tongs_grasp(t.evaluator, int(round(float(self.task_kwargs.get("grasp_hold_s", 0.5)) / float(t.model.opt.timestep))))
@@ -482,9 +515,9 @@ class TongsAbcEnv:
 
     def _scatter(self, seed: int) -> dict | None:
         """Reach-gated layout randomization (abc_sim.layout): absolute AND relative placement / yaw of every free object
-        group.  On by default for tongs_pick_place; tongs_bread_bag keeps its package layout unless layout="scatter".
+        group.  On by default for the old "mix" kind; "bag" and tongs_pick_place ("pp", own sampler) keep theirs unless layout="scatter".
         The evaluator is re-bound afterwards so its reset references (rest poses, place directive) see the new layout."""
-        want = self.task_kwargs.get("layout", "scatter" if self.mode == "mix" else "package")
+        want = self.task_kwargs.get("layout", "scatter" if self.mode == "mix" else "package")   # pp: own sampler
         if want in (None, False, "package", "none"):
             return None
         from abc_sim import layout
@@ -493,7 +526,11 @@ class TongsAbcEnv:
         if not info.get("moved"):
             return info
         kw = dict(getattr(t, "eval_kw", {}) or {})
-        if self.kind == "bag":
+        if self.mode == "pp":
+            from . import recep
+            ev = recep.classes()[1](**t.eval_args)
+            ev._bind(m)
+        elif self.kind == "bag":
             import bread_reward as BR
             ev = BR.BreadTongsEvaluator(**kw)
             ev._bind(m)
@@ -576,6 +613,10 @@ class TongsAbcEnv:
         return DIRECTIONS.get(D["direction"], D["direction"] + " {ref}").format(ref=ref_s)
 
     def _sample_prompt(self, rng) -> str:
+        if self.mode == "pp":
+            from . import recep
+            p = self.task.params
+            return recep.sample_prompt(rng, recep.target_nouns(p, pick_noun), p["pick_place"]["receptacle"])
         if self.kind == "bag":
             return str(rng.choice(BAG_PROMPTS)).format(bread=self.target_phrase())
         if self.kind == "place":
@@ -680,6 +721,12 @@ _SPEC_TEXT = {
     "bag": ("Use the tongs to place the bread into the paper bag", ("tongs bag bread", "bread tongs bag"),
             "tongs bread -> paper bag (real2sim of the offline task; mujoco 4, per-seed tongs / bread / bag / "
             "wallpaper / table DR; the env prompt is a paraphrase naming the target)"),
+    "pp": ("Grab the tongs and use them to put the named objects into the receptacle",
+           ("tongs pick place", "tongs pick anything place anywhere", "tongs pick and place", "tongs bread bag"),
+           "tongs pick & place (mujoco 4): grab the tongs, pick up 1-3 named objects (real2sim breads upweighted, "
+           "else real catalogue objects) among 2-4 distractors of other classes and put them into the real2sim flex "
+           "paper bag (50%), an empty tray (25%) or a scanned bowl (25%); the env prompt names targets + receptacle; "
+           "task_kwargs preset=bag|tray|bowl, n_targets=1..3"),
     "mix": ("Use the tongs to pick up the named object and place it as instructed",
             ("tongs pick place", "tongs pick anything place anywhere", "tongs pick and place"),
             "tongs pick anything / place anywhere (mujoco 4): per seed 50% bread -> paper bag, 25% bread placed "
@@ -693,10 +740,10 @@ def register(replace: bool = True) -> None:
         prompt, aliases, desc = _SPEC_TEXT[kind]
         spec = SimTaskSpec(name=env_task, env_task=env_task, prompt=prompt, aliases=aliases, max_chunks=60,
                            description=desc)
-        packs = (PACKS[kind],) if kind in PACKS else tuple(PACKS.values())
+        packs = (PACKS[kind],) if kind in PACKS else tuple(PACKS[k] for k in PP_PACKS) if kind == "pp" else tuple(PACKS.values())
         register_task(ExternalTask(env_task=env_task, specs=(spec,), env_factory=_factory(kind),
                                    assets=packs, description=desc), replace=replace)
-    for old in ("tongs_bread_place", "tongs_pick"):     # superseded by tongs_pick_place presets
+    for old in ("tongs_bread_bag", "tongs_bread_place", "tongs_pick"):     # superseded by tongs_pick_place
         from abc_sim.plugins import unregister_task
         unregister_task(old)
 

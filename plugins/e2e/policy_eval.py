@@ -8,7 +8,7 @@ Action space ``xdof_bimanual_chunk_rel_eef_rot6d_measured_anchor``: per arm (lef
 (0 open / 1 closed).  Targets are turned into joint targets by damped-least-squares IK on the scene's own arm and
 played at 30 Hz with linear interpolation (2 ms physics).
 
-    python policy_eval.py --server ws://127.0.0.1:8000 --task tongs_bread_bag --seeds 0-15 --workers 8 --out DIR
+    python policy_eval.py --server ws://127.0.0.1:8000 --task tongs_pick_place --seeds 0-15 --workers 8 --out DIR
     python policy_eval.py --mock-server 8765            # tiny hold-policy server for smoke tests
 
 Writes ``DIR/episodes.jsonl`` (one line per episode), ``DIR/summary.json`` and H.264 videos ``DIR/seed_<s>.mp4``.
@@ -497,7 +497,7 @@ async def _mock_main(port):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--server", default="ws://127.0.0.1:8000", help="comma-separated; worker i uses server i % n")
-    ap.add_argument("--task", default="tongs_bread_bag")
+    ap.add_argument("--task", default="tongs_pick_place")
     ap.add_argument("--task-kwargs", default=None)
     ap.add_argument("--seeds", default="0-7")
     ap.add_argument("--workers", type=int, default=4)

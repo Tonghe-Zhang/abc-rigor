@@ -1,7 +1,7 @@
-"""e2e: all 3 plugin tasks build with the fleet gripper (5000/50/40) and the gripper command arrives 2 frames late."""
+"""e2e: both plugin tasks build with the fleet gripper (5000/50/40) and the gripper command arrives 2 frames late."""
 import numpy as np, abc_sim
 import abc_hw
-for task in ("tongs_bread_bag", "tongs_pick_place", "open_cap"):
+for task in ("tongs_pick_place", "open_cap"):
     env = abc_sim.make_env(task, seed=1)
     u = env.unwrapped if hasattr(env, "unwrapped") else env
     inner = getattr(u, "_external", None) or getattr(u, "env", None) or u

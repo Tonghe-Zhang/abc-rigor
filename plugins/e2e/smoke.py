@@ -10,5 +10,5 @@ for name in sys.argv[1:]:
     for i in range(200): obs,r,te,tr,info=env.step(a)
     print("  200 steps r",round(r,3),"term",te,"metrics keys",sorted(k for k in info["task_eval"] if "tong" in k or "fail" in k)[:8])
     print("  eval", env.evaluate_task().reward, "state", np.round(env.get_state(),3)[[6,13]])
-    if name=="tongs_pick": print("  catalogue keys", sorted(env._catalogue()[0].keys()))
+    if name=="tongs_pick_place": print("  pick_place", {k: v for k, v in getattr(env, "unwrapped", env).task.params["pick_place"].items() if k in ("dest", "n_targets", "n_breads")})
     env.close()

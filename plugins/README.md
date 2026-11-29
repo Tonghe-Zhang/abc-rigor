@@ -6,8 +6,7 @@ Assets are not in git: they are downloaded on demand from `ABC_SIM_ASSET_SOURCE`
 
 | task | package |
 |---|---|
-| `tongs_bread_bag` | bread + tongs into a paper bag (flex bag by default) |
-| `tongs_pick_place` | tongs pick / place presets with 4-8 objects and paraphrased prompts |
+| `tongs_pick_place` | use the tongs to move 1-3 target objects into a receptacle (details below) |
 | `open_cap` | unscrew jar / bottle / tethered caps |
 
 `abc_hw.py` puts every plugin scene on the standard abc_sim station, read at runtime from task `empty`:
@@ -25,5 +24,19 @@ p50 is 0.50 mm (stock abc 400/14: 0.76 mm; 5000/50/40 without the delay: 1.88 mm
 grip_kp / grip_kv / grip_force / grip_delay_s; open_cap also takes grip_servo="portable". `e2e/grip_delay.py` checks
 the delay. open_cap keeps its portable's solver options (Euler / elliptic /
 impratio 10).
+
+`tongs_pick_place` (`abc_tongs_tasks/recep.py`: `TongPickPlaceEnv`, `TongPPEval`, `TongPickPlaceTask`) is the one
+tongs task. Each seed draws:
+- a destination: a deformable real2sim paper bag (flex, p 0.5), a tray (p 0.25) or a scanned bowl (p 0.25);
+- 1, 2 or 3 targets with equal probability. Each target is a real2sim bread (p 0.75 with a bag, 0.5 otherwise) or a
+  catalogue object of a class no other target uses;
+- 2-4 distractors (lego, markers, screws, nuts, ...), each of a class no target uses, so the prompt never has to tell
+  two same-class objects apart.
+
+Bread into a bag is the most likely scene. The prompts are compositional, for example "Grab the tongs and use them to
+move the bagel and the red block into the bowl". Reward: targets inside the receptacle. Lifting a distractor with the
+tongs is a failure (`distractor*_picked_wrong_object`, -0.5), and so is any robot touch, as in the bag task.
+task_kwargs `dest` ("bag" / "tray" / "bowl") and `n_targets` pin the draw. `tongs_bread_bag` has been removed:
+it is the bag / bread case of this task.
 
 `e2e/policy_eval.py` runs a policy server against a task and writes `episodes.jsonl` and H.264 videos.
