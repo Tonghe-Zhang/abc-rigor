@@ -38,18 +38,28 @@ XML = f"""
 </worldbody></mujoco>
 """
 
-PROMPT = "keep the ball balanced on the tray for 10 to 15 seconds, then gently place the tray on the table"
+# The task spec scores the sampled duration (hold_window_s=None) with the training-data prompt; the 10-15 s window
+# evaluator these tests build keeps its window prompt.
+PROMPT = "balance the ball in the tray for at least 10 seconds"
+WINDOW_PROMPT = "keep the ball balanced on the tray for 10 to 15 seconds, then gently place the tray on the table"
+# The timing tests below were written for lift 0.1 / hold 0.8 / placement 0.1; they exercise the credit clocks, so
+# they keep those weights. LoweringCreditTest covers the RL default weights and the lowering credit.
+LEGACY_WEIGHTS = dict(lift_reward=0.1, hold_reward=0.8, lowering_reward=0.0, placement_reward=0.1)
 
 
-class BallTrayWindowTest(unittest.TestCase):
+class _BallTrayHarness:
+    """Scene, evaluator and sampling helpers shared by the test cases."""
+
     def setUp(self):
         self.model = mujoco.MjModel.from_xml_string(XML)
         self.data = mujoco.MjData(self.model)
         self.use_evaluator()
 
+    weights = LEGACY_WEIGHTS
+
     def use_evaluator(self, **options):
         self.evaluator = BallTrayBalancingEvaluator(
-            model=self.model, spec=get_task_spec("ball_tray_balancing"), **options
+            model=self.model, spec=get_task_spec("ball_tray_balancing"), **{**self.weights, **options}
         )
         self.evaluator.configure_from_randomization(
             self.model, SimpleNamespace(seed=0, metadata={"hold_duration_s": 7.0})
@@ -120,6 +130,8 @@ class BallTrayWindowTest(unittest.TestCase):
         runtime.after_step(self.model, self.data)
         return result
 
+
+class BallTrayWindowTest(_BallTrayHarness, unittest.TestCase):
     def test_lift_is_one_time_and_hold_credit_survives_interruptions(self):
         self.assertEqual(self.score(self.sample(1, UP_Z)), (False, 0.1))
         self.assertEqual(self.score(self.sample(6, UP_Z)), (False, 0.5))
@@ -397,12 +409,22 @@ class BallTrayWindowTest(unittest.TestCase):
 
     def test_flight_above_floor_breaks_hold_without_erasing_credit(self):
         self.hold(1, 6)
-        for gap in (11e-6, 0.001, 0.02):
+        # Gaps above the 0.5 mm solver tolerance, past the 0.15 s support grace, break the hold.
+        for gap in (0.001, 0.02):
             with self.subTest(gap=gap):
                 result = self.sample(7, UP_Z, ball_height=0.02 + gap)
                 self.assertFalse(result.metrics["valid_hold"][0])
                 self.assertEqual(result.metrics["continuous_hold_s"][0], 0)
                 self.assertAlmostEqual(result.reward[0], 0.5)
+
+    def test_solver_gap_and_brief_support_loss_keep_the_hold(self):
+        self.hold(1, 6)
+        result = self.sample(6.5, UP_Z, ball_height=0.02 + 11e-6)  # below the 0.5 mm tolerance: supported
+        self.assertTrue(result.metrics["valid_hold"][0])
+        result = self.sample(6.6, UP_Z, ball_height=0.02 + 0.001)  # unsupported for 0.1 s: within the grace
+        self.assertTrue(result.metrics["valid_hold"][0])
+        result = self.sample(6.8, UP_Z, ball_height=0.02 + 0.001)  # 0.3 s: past the grace
+        self.assertFalse(result.metrics["valid_hold"][0])
 
     def test_floor_gap_uses_rotated_scaled_collision_geometry(self):
         floor = self.model.geom("ball_tray_floor_collision").id
@@ -416,7 +438,7 @@ class BallTrayWindowTest(unittest.TestCase):
         rotation = self.data.geom_xmat[floor].reshape(3, 3).copy()
         center = self.data.geom_xpos[floor].copy()
         height = self.model.geom_size[floor, 2] + self.model.geom_size[ball, 0]
-        for gap, expected in ((5e-6, True), (20e-6, False)):
+        for gap, expected in ((5e-6, True), (20e-6, True), (1e-3, False)):
             self.put("ball_tray_ball_joint", center + rotation @ [0, 0, height + gap])
             mujoco.mj_forward(self.model, self.data)
             self.evaluator.after_physics_step(self.model, self.data)
@@ -496,7 +518,7 @@ class BallTrayWindowTest(unittest.TestCase):
         model = mujoco.MjModel.from_xml_string(xml)
         data = mujoco.MjData(model)
         evaluator = BallTrayBalancingEvaluator(
-            model=model, spec=get_task_spec("ball_tray_balancing")
+            model=model, spec=get_task_spec("ball_tray_balancing"), **LEGACY_WEIGHTS
         )
         mujoco.mj_forward(model, data)
         evaluator.after_reset(model, data)
@@ -666,7 +688,7 @@ class BallTrayWindowTest(unittest.TestCase):
 
     def test_prompts(self):
         runtime = self.make_runtime()
-        self.assertEqual(runtime.observation_prompt(), PROMPT)
+        self.assertEqual(runtime.observation_prompt(), WINDOW_PROMPT)
         self.assertEqual(get_task_spec("ball_tray_balancing").prompt, PROMPT)
         self.use_evaluator(hold_window_s=None)
         runtime.on_task_evaluation(self.sample(0, REST_Z))
@@ -674,6 +696,57 @@ class BallTrayWindowTest(unittest.TestCase):
             runtime.observation_prompt(),
             "balance the ball in the tray for at least 7 seconds",
         )
+
+
+class LoweringCreditTest(_BallTrayHarness, unittest.TestCase):
+    """RL default weights (lift 0.1, hold 0.5, lowering 0.15, placement 0.25) on the sampled 7 s duration."""
+
+    weights = {}
+
+    def setUp(self):
+        self.model = mujoco.MjModel.from_xml_string(XML)
+        self.data = mujoco.MjData(self.model)
+        self.use_evaluator(hold_window_s=None)
+
+    def test_full_task_scores_one(self):
+        self.hold(1, 8)
+        self.place(8.6)
+        self.assertEqual(self.score(self.sample(9.7, REST_Z)), (True, 1.0))
+
+    def test_lowering_after_the_hold_is_credited_in_proportion(self):
+        self.assertEqual(self.score(self.hold(1, 8)), (False, 0.6))
+        result = self.sample(8.5, REST_Z + 0.05)  # half of the 10 cm hold height, ball balanced
+        self.assertAlmostEqual(result.metrics["lowering_progress"][0], 0.5)
+        self.assertEqual(self.score(result), (False, 0.675))
+
+    def test_lowering_before_the_hold_completes_earns_nothing(self):
+        self.hold(1, 4)
+        result = self.sample(4.5, REST_Z + 0.05)
+        self.assertEqual(result.metrics["lowering_progress"][0], 0)
+
+    def test_lifting_higher_after_the_hold_earns_nothing(self):
+        self.hold(1, 8)
+        result = self.sample(8.5, UP_Z + 0.05)
+        self.assertEqual(result.metrics["lowering_progress"][0], 0)
+
+    def test_lowering_without_the_ball_or_the_handles_earns_nothing(self):
+        for kwargs in ({"ball_inside": False}, {"held": False}):
+            with self.subTest(**kwargs):
+                self.use_evaluator(hold_window_s=None)
+                self.hold(1, 8)
+                result = self.sample(8.5, REST_Z + 0.05, **kwargs)
+                self.assertEqual(result.metrics["lowering_progress"][0], 0)
+
+    def test_progress_is_banked_when_the_ball_is_lost_later(self):
+        self.hold(1, 8)
+        self.sample(8.5, REST_Z + 0.05)
+        result = self.sample(9.0, REST_Z + 0.03, ball_inside=False)
+        self.assertAlmostEqual(result.metrics["lowering_progress"][0], 0.5)
+        self.assertFalse(result.scalar_success())
+
+    def test_weights_must_sum_to_one(self):
+        with self.assertRaises(ValueError):
+            self.use_evaluator(hold_window_s=None, placement_reward=0.5)
 
 
 if __name__ == "__main__":

@@ -30,10 +30,14 @@ TRAY_HANDLE_GEOMS = (
 _HANDLE_GRACE_S = 0.1
 _LIFT_REWARD = 0.1
 # Success is the safe placement after the hold. With 0.8 on the hold, RL learned to hold (35% of episodes reach the
-# target) and then drop the ball (only 3 of 240 placed): losing the ball after the hold cost 0.1. Weighting the
-# placement as 0.4 makes completing the task worth as much as most of the hold.
+# target) and then drop the ball (only 3 of 240 placed): losing the ball after the hold cost 0.1. Lowering and placement
+# together (0.4) now make completing the task worth as much as most of the hold.
 _HOLD_REWARD = 0.5
-_PLACEMENT_REWARD = 0.4
+# After the hold, 92 of 142 RL episodes that lost the ball kept the tray >= 5 cm up (median 4 s past the target) until
+# it rolled off: placement paid all-or-nothing, so nothing rewarded starting to come down. Lowering credit is the banked
+# fraction of the tray's height at hold completion brought down while the ball stays balanced and both handles held.
+_LOWERING_REWARD = 0.15
+_PLACEMENT_REWARD = 0.25
 _OVERTIME_PENALTY_PER_S = 0.02
 _OVERTIME_PENALTY_CAP = 0.2
 # Expert demonstrations show 10-30 um solver separations between a rolling ball and the
@@ -112,8 +116,16 @@ class BallTrayBalancingEvaluator:
         max_lowering_s: float = 5.0,
         require_handles_at_touchdown: bool = True,
         settle_s: float = 1.0,
+        lift_reward: float = _LIFT_REWARD,
+        hold_reward: float = _HOLD_REWARD,
+        lowering_reward: float = _LOWERING_REWARD,
+        placement_reward: float = _PLACEMENT_REWARD,
     ) -> None:
         self.spec = spec
+        weights = (lift_reward, hold_reward, lowering_reward, placement_reward)
+        if any(not np.isfinite(w) or w < 0.0 for w in weights) or not np.isclose(sum(weights), 1.0):
+            raise ValueError("ball tray reward weights must be nonnegative and sum to 1")
+        self.lift_reward, self.hold_reward, self.lowering_reward, self.placement_reward = map(float, weights)
         self._ball_joint_name = ball_joint_name
         self._tray_site_name = tray_site_name
         self._usable_half_extents = np.asarray(usable_half_extents_m, dtype=np.float32)
@@ -232,6 +244,8 @@ class BallTrayBalancingEvaluator:
         self._early_placement = np.zeros(self._nworld, dtype=bool)
         self._late_placement = np.zeros(self._nworld, dtype=bool)
         self._rough_placement = np.zeros(self._nworld, dtype=bool)
+        self._qualified_lift = np.full(self._nworld, np.nan)
+        self._lowering_progress = np.zeros(self._nworld, dtype=np.float64)
         self._result: TaskEvalResult | None = None
         self._observed_data: mujoco.MjData | None = None
 
@@ -522,6 +536,7 @@ class BallTrayBalancingEvaluator:
         self._qualified_hold_at[first_complete] = (
             self._hold_started_at + self._hold_duration_s
         )[first_complete]
+        self._qualified_lift[first_complete] = tray_lift[first_complete]
         lowering_qualified = (
             lowering
             & (self._lowering_hold_s >= self._hold_duration_s)
@@ -590,12 +605,28 @@ class BallTrayBalancingEvaluator:
             else np.zeros(self._nworld)
         )
         self._late_placement |= settled & (overtime > 0.0)
-        lift_credit = _LIFT_REWARD * ~np.isnan(self._first_lift_at)
-        hold_credit = _HOLD_REWARD * np.minimum(
+        # Lowering progress from the hold-completion height, banked only while the ball is balanced and the
+        # handles are held (or the tray has gently touched down); a completed placement counts as fully lowered.
+        carrying = active & ball_ok & (handles_held | self._gentle_touch) & ~np.isnan(self._qualified_lift)
+        progress = np.where(
+            carrying,
+            np.clip(
+                (self._qualified_lift - np.maximum(tray_lift, 0.0))
+                / np.maximum(self._qualified_lift, self._min_lift_m),
+                0.0,
+                1.0,
+            ),
+            0.0,
+        )
+        self._lowering_progress = np.maximum(self._lowering_progress, progress)
+        self._lowering_progress[self._completed] = 1.0
+        lowering_credit = self.lowering_reward * self._lowering_progress
+        lift_credit = self.lift_reward * ~np.isnan(self._first_lift_at)
+        hold_credit = self.hold_reward * np.minimum(
             self._best_hold_s / self._hold_duration_s, 1.0
         )
-        placement_credit = _PLACEMENT_REWARD * self._completed
-        earned = lift_credit + hold_credit + placement_credit
+        placement_credit = self.placement_reward * self._completed
+        earned = lift_credit + hold_credit + lowering_credit + placement_credit
         # Saturation at zero is part of the declared normalized reward objective.
         penalty = np.minimum(
             earned,
@@ -642,6 +673,8 @@ class BallTrayBalancingEvaluator:
                 "rough_placement": self._rough_placement.copy(),
                 "lift_credit": lift_credit,
                 "hold_credit": hold_credit,
+                "lowering_credit": lowering_credit,
+                "lowering_progress": self._lowering_progress.copy(),
                 "placement_credit": placement_credit,
                 "overtime_s": overtime,
                 "overtime_penalty": penalty,
