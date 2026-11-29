@@ -8,7 +8,8 @@ import pytest
 from abc_sim.rendering.replay.camera_providers import MujocoCameraProvider
 
 
-def test_segmentation_uses_actual_occlusion_and_restores_rgb():
+@pytest.mark.parametrize("width,height", [(32, 32), (48, 40)])
+def test_segmentation_uses_actual_occlusion_and_restores_rgb(width, height):
     import mujoco
 
     model = mujoco.MjModel.from_xml_string("""
@@ -24,18 +25,20 @@ def test_segmentation_uses_actual_occlusion_and_restores_rgb():
     """)
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
-    provider = MujocoCameraProvider(model, data, width=32, height=32, camera_names=("top",))
+    provider = MujocoCameraProvider(model, data, width=width, height=height, camera_names=("top",))
     try:
         ids = provider.segmentation_for_step()["top"]
         target = model.geom("target_geom").id
-        assert ids.shape == (32, 32, 2)
+        assert ids.shape == (height, width, 2)
         assert np.any((ids[..., 0] == target) & (ids[..., 1] == int(mujoco.mjtObj.mjOBJ_GEOM)))
         model.body_pos[model.body("occluder").id, 0] = 0
         mujoco.mj_forward(model, data)
         hidden = provider.segmentation_for_step()["top"]
         assert not np.any((hidden[..., 0] == target) & (hidden[..., 1] == int(mujoco.mjtObj.mjOBJ_GEOM)))
         rgb = provider.frames_for_step(1, 0.0)["top"]
-        assert rgb.shape == (32, 32, 3) and rgb.dtype == np.uint8
+        assert rgb.shape == (height, width, 3) and rgb.dtype == np.uint8
+        assert model.vis.global_.offwidth >= width
+        assert model.vis.global_.offheight >= height
     finally:
         provider.close()
 

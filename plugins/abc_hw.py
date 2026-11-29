@@ -8,9 +8,8 @@ arrive through ``abc_sim.make_env(**kwargs)`` and were swallowed).  Here:
    ``top_camera_d405`` / camera ``top``) under ``gate_collision`` and ``{side}_camera_d405`` (camera ``left`` /
    ``right``) under ``{side}_link_6`` -- copied at runtime from a standard abc_sim task scene (``camera_reference_xml``,
    task ``drawer``; the ``empty`` station hides the housings).  Nothing about the hardware is re-typed here.
-2. ``compose(spec, variant)`` then applies ``one_model.sim.abc.hardware.YamVariant(variant).compose(spec)`` -- the
-   same call one-model's ``LinearGripperEnv`` makes -- so all 5 one-model variants (abc_crank, yam_cell_d405,
-   yam_cell_zed, abc_box_d405, molmoact2) apply to plugin scenes exactly as to built-in abc_sim tasks.
+2. ``compose(spec, variant, physical_gripper=...)`` applies the station / camera preset and the actual gripper's
+   arm gains. Tongs scenes select their gripper; cap scenes retain their native linear fingers for every camera preset.
 
 After either step the policy cameras are always the model cameras ``top`` / ``left`` / ``right`` (``POLICY_CAMERAS``).
 """
@@ -29,6 +28,8 @@ logger = logging.getLogger(__name__)
 
 POLICY_CAMERAS = {"base_0_rgb": "top", "left_wrist_0_rgb": "left", "right_wrist_0_rgb": "right"}
 SIDES = ("left", "right")
+LINEAR_ARM_KP = (80.0, 80.0, 80.0, 10.0, 10.0, 10.0)
+LINEAR_ARM_KD = (5.0, 5.0, 5.0, 1.5, 1.5, 1.5)
 _ASSET_KINDS = ("meshes", "materials", "textures", "hfields", "skins")
 _NON_TREE = ("actuators", "sensors", "tendons", "equalities", "pairs", "excludes", "keys", "texts", "numerics",
              "tuples", "plugins")
@@ -247,17 +248,21 @@ def _lim(flag) -> int:
     return mujoco.mjtLimited.mjLIMITED_TRUE if flag else mujoco.mjtLimited.mjLIMITED_FALSE
 
 
-def _match_arms(spec: mujoco.MjSpec, ref_path: str) -> None:
+def _match_arms(spec: mujoco.MjSpec, ref_path: str, physical_gripper: str | None = None) -> None:
     """Arm mounts (``{side}_arm`` local pose) and arm joint ranges as in the standard station: task packages built
     from a per-station calibration (e.g. a real yam-NN mount offset) are put back on the standard hardware."""
     ref = mujoco.MjSpec.from_file(ref_path)
     rm = ref.compile()          # compiled values: the reference sets ranges / limits via defaults, autolimits, inheritrange
+    arm_joints = {j.name for s in SIDES if ref.body(f"{s}_arm") is not None
+                  for b in _subtree_bodies(ref.body(f"{s}_arm")) for j in b.joints if not b.name.endswith("finger")}
     for s in SIDES:
         a, r = spec.body(f"{s}_arm"), ref.body(f"{s}_arm")
         if a is not None and r is not None:
             a.pos, a.quat = list(r.pos), list(r.quat)
         rb = _subtree_bodies(r) if r is not None else []
         for j in (j for b in rb for j in b.joints):
+            if physical_gripper == "crank" and j.name not in arm_joints:
+                continue
             sj = spec.joint(j.name)
             if sj is not None:
                 i = rm.joint(j.name).id
@@ -278,12 +283,24 @@ def _match_arms(spec: mujoco.MjSpec, ref_path: str) -> None:
         for b in _subtree_bodies(s6)[1:]:
             if "camera" not in b.name:
                 b.gravcomp = gc
-    arm_joints = {j.name for s in SIDES if ref.body(f"{s}_arm") is not None
-                  for b in _subtree_bodies(ref.body(f"{s}_arm")) for j in b.joints if not b.name.endswith("finger")}
     have = {a.name: a for a in spec.actuators}
     for ra in ref.actuators:
         a = have.get(ra.name)
-        if a is not None and ra.target in arm_joints and a.target == ra.target:
+        original_gripper = physical_gripper == "crank" and ra.name in ("left_gripper", "right_gripper")
+        if original_gripper:
+            if a is None:
+                raise ValueError(f"missing crank gripper actuator {ra.name!r}")
+            i = rm.actuator(ra.name).id
+            joint = spec.joint(a.target)
+            if joint is None or joint.type != mujoco.mjtJoint.mjJNT_SLIDE:
+                raise ValueError(f"crank gripper actuator {ra.name!r} must drive a slide joint")
+            if not np.array_equal(a.gear, [1, 0, 0, 0, 0, 0]) or not np.array_equal(a.gear, rm.actuator_gear[i]):
+                raise ValueError(f"crank gripper actuator {ra.name!r} must use the standard ABC unit gear")
+            # Asset crank geometry has its own slide names and travel. Restore the ABC servo without changing
+            # those physical joint / command ranges.
+            a.forcerange, a.forcelimited = rm.actuator_forcerange[i].tolist(), _lim(rm.actuator_forcelimited[i])
+            a.gainprm, a.biasprm = rm.actuator_gainprm[i].tolist(), rm.actuator_biasprm[i].tolist()
+        elif a is not None and ra.target in arm_joints and a.target == ra.target:
             i = rm.actuator(ra.name).id
             a.inheritrange = 0
             a.ctrlrange, a.ctrllimited = rm.actuator_ctrlrange[i].tolist(), _lim(rm.actuator_ctrllimited[i])
@@ -292,7 +309,8 @@ def _match_arms(spec: mujoco.MjSpec, ref_path: str) -> None:
             a.gear = rm.actuator_gear[i].tolist()
 
 
-def standardize(spec: mujoco.MjSpec, ref_path: str | None = None) -> mujoco.MjSpec:
+def standardize(spec: mujoco.MjSpec, ref_path: str | None = None, *,
+                physical_gripper: str | None = None) -> mujoco.MjSpec:
     """Replace the scene's own top / wrist camera hardware by the standard abc_sim station's (in place).
 
     Requires the abc robot naming (``gate_collision``, ``{side}_link_6``).  World cameras of the task scene named
@@ -311,7 +329,7 @@ def standardize(spec: mujoco.MjSpec, ref_path: str | None = None) -> mujoco.MjSp
     if missing:
         raise KeyError(f"standardize: scene has no {missing} (needs the abc_sim robot / station naming)")
     _match_table(spec, ref_path)
-    _match_arms(spec, ref_path)
+    _match_arms(spec, ref_path, physical_gripper)
     cam_ref = camera_reference_xml()
     _graft(spec, bodies["gate_collision"], cam_ref, "top_bar_center")
     for s in SIDES:
@@ -325,7 +343,7 @@ def standardize(spec: mujoco.MjSpec, ref_path: str | None = None) -> mujoco.MjSp
 
 
 # ---------------------------------------------------------------------------------------------------- gripper
-# YAM fleet free-air tracking identifies kp 5000 / kv 50 and a two-frame transport delay at 30 Hz.
+# Linear YAM fleet free-air tracking identifies kp 5000 / kv 50 and a two-frame transport delay at 30 Hz.
 # Squeeze force is not identifiable from that tracking fit. Each unit-gear actuator drives two 1:1 coupled
 # fingers: a 100 N actuator cap corresponds to the requested i2rt 50 N pinch per jaw in symmetric static contact.
 GRIP_KP, GRIP_KV, GRIP_FORCE = 5000.0, 50.0, 100.0
@@ -448,11 +466,28 @@ def gripper_kind(kwargs: dict[str, Any], variant) -> str | None:
     return None
 
 
-def compose(spec: mujoco.MjSpec, variant=None) -> mujoco.MjSpec:
-    """standardize + (optional) one-model YamVariant.compose, in place, before compile."""
-    standardize(spec)
+def configure_linear_arm_servos(spec: mujoco.MjSpec) -> None:
+    """Apply the linear station's six joint-space arm gains on each arm."""
+    for side in SIDES:
+        for index, (kp, kd) in enumerate(zip(LINEAR_ARM_KP, LINEAR_ARM_KD, strict=True), start=1):
+            actuator = spec.actuator(f"{side}_joint{index}")
+            actuator.gainprm[0] = kp
+            actuator.biasprm[1:3] = [-kp, -kd]
+
+
+def compose(spec: mujoco.MjSpec, variant=None, *, physical_gripper: str | None = None) -> mujoco.MjSpec:
+    """Compose station cameras and arm gains for the declared physical gripper before compilation."""
+    if physical_gripper not in (None, "linear", "crank"):
+        raise ValueError(f"unknown physical gripper {physical_gripper!r}")
+    if physical_gripper is None and variant is not None:
+        physical_gripper = "crank" if variant.gripper == "scene" else "linear"
+    if physical_gripper == "crank" and variant is not None and variant.gripper != "scene":
+        raise ValueError("a linear hardware variant cannot be composed onto a crank-gripper scene")
+    standardize(spec, physical_gripper=physical_gripper)
     if variant is not None:
         _hardware().YamVariant(variant).compose(spec)
+    if physical_gripper == "linear":
+        configure_linear_arm_servos(spec)
     return spec
 
 
@@ -468,6 +503,6 @@ def camera_sizes(variant, default: tuple[int, int]) -> dict[str, tuple[int, int]
     return out
 
 
-__all__ = ["GRIP_DELAY_S", "GRIP_FORCE", "GRIP_KP", "GRIP_KV", "GripperDelay", "HW_KEYS", "hw_kwargs", "next_seed", "POLICY_CAMERAS", "set_gripper_servo", "camera_reference_xml", "camera_sizes", "compose", "gripper_kind", "reference_xml",
+__all__ = ["GRIP_DELAY_S", "GRIP_FORCE", "GRIP_KP", "GRIP_KV", "GripperDelay", "HW_KEYS", "hw_kwargs", "next_seed", "POLICY_CAMERAS", "set_gripper_servo", "camera_reference_xml", "camera_sizes", "compose", "configure_linear_arm_servos", "gripper_kind", "reference_xml",
            "resolve_variant",
            "standardize"]

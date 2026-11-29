@@ -874,6 +874,12 @@ class MuJoCoYAMEnv(gym.Env):
         """Return the physics condition to store alongside scene XML and state."""
         return None if self.physics_profile is None else self.physics_profile.to_dict()
 
+    def hardware_metadata(self) -> dict[str, Any]:
+        """Return the native crank hardware and its live actuator calibration."""
+        from abc_sim.plugins import robot_hardware_metadata
+
+        return robot_hardware_metadata(self.model, "crank")
+
     def close(self):
         self._close_camera_backend()
 
@@ -1000,6 +1006,11 @@ class MuJoCoYAMEnv(gym.Env):
             self._gripper_indices,
             dtype=np.float32,
         )
+
+    @property
+    def task_runtime(self):
+        """Task-owned interaction and observation state, when present."""
+        return self._task_runtime
 
     def get_state(self) -> np.ndarray:
         """Return the current 14D policy-space state from MuJoCo qpos."""
