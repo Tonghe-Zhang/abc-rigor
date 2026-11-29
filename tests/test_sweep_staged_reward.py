@@ -122,6 +122,19 @@ class SweepStagedRewardTest(unittest.TestCase):
         self.assertEqual(self.score(result), (False, 0.15))
         self.assertEqual(int(self.state(trash_1_jnt=BIN_POINT).metrics["num_brushed_scraps_in_bin"][0]), 1)
 
+    def test_a_carried_scrap_costs_its_penalty_but_keeps_other_credit(self):
+        self.grasp_tools()
+        airborne = [0.0, -0.3, 0.2]
+        finger = [airborne[0], airborne[1], airborne[2] + R + 0.004]
+        for _ in range(int(round(0.25 / self.model.opt.timestep)) + 1):
+            result = self.state(trash_1_jnt=airborne, left_finger_jnt=finger)
+        self.assertEqual(result.metrics["carried_scraps"][0], ["trash_1"])
+        self.assertFalse(bool(result.metrics["ever_failed"][0]))
+        self.assertEqual(self.score(result), (False, 0.1))  # 0.2 tools - 0.1 carry
+        scrap = on_pan()
+        brushed = self.state(trash_1_jnt=scrap, brush_jnt=brushing(scrap))
+        self.assertEqual(int(brushed.metrics["num_brushed_scraps_on_dustpan"][0]), 0)  # disqualified for good
+
     def test_a_scrap_pushed_onto_the_dustpan_by_a_finger_earns_nothing(self):
         self.grasp_tools()
         scrap = on_pan()

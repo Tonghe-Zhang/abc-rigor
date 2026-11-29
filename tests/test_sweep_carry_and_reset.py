@@ -1,4 +1,4 @@
-"""Sweep fails when a gripper carries a scrap; resets start the arms at init_q unless asked to keep them."""
+"""A scrap a gripper carries is disqualified; resets start the arms at init_q unless asked to keep them."""
 
 from __future__ import annotations
 
@@ -48,18 +48,39 @@ class SweepCarryTest(unittest.TestCase):
             [0.0, 0.5 * (self.ev._bin_bottom_y + self.ev._bin_top_y), 0.0]
         )
 
-    def test_a_scrap_carried_by_a_gripper_fails_the_episode(self):
-        carried = self.place(
-            self.finger_point()
-        )  # touching a finger, in the air, on no support
+    def hold_at_finger(self, seconds):
+        """Keep the scrap pressed to a finger, in the air, for ``seconds`` of physics."""
+        result = None
+        for _ in range(int(round(seconds / self.env.model.opt.timestep)) + 1):
+            result = self.place(self.finger_point())  # touching a finger, in the air, on no support
+        return result
+
+    def test_a_scrap_carried_by_a_gripper_is_disqualified(self):
+        carried = self.hold_at_finger(0.25)
         self.assertEqual(int(carried.metrics["num_scraps_carried_by_gripper"][0]), 1)
-        self.assertTrue(bool(carried.metrics["ever_failed"][0]))
-        self.assertEqual(float(carried.reward[0]), 0.0)
-        # Dropping it in the bin afterwards does not undo the failure.
+        self.assertFalse(bool(carried.metrics["ever_failed"][0]))  # tool and other scrap credit stay
+        self.assertEqual(float(carried.reward[0]), 0.0)  # nothing earned, penalty floors at 0
+        # Dropping it in the bin afterwards earns nothing and blocks success.
         later = self.place(self.bin_point())
         self.assertIn(self.ball, later.metrics["scraps_in_bin"][0])
         self.assertFalse(bool(later.success[0]))
         self.assertEqual(float(later.reward[0]), 0.0)
+
+    def test_a_brief_flick_is_not_a_carry(self):
+        flicked = self.hold_at_finger(0.05)
+        self.assertEqual(int(flicked.metrics["num_scraps_carried_by_gripper"][0]), 0)
+
+    def test_legacy_carry_zeroes_the_episode(self):
+        strict = SweepAwayEvaluator(
+            model=self.env.model, spec=self.env._task_spec, carry_min_s=0.0, zero_episode_on_carry=True
+        )
+        strict.set_active_trash_joints([f"{self.ev.trash_names[i]}_jnt" for i in self.active])
+        self.env.data.qpos[self.adr : self.adr + 3] = self.finger_point()
+        mujoco.mj_forward(self.env.model, self.env.data)
+        strict.after_reset(self.env.model, self.env.data)
+        result = strict.evaluate_model_data(self.env.model, self.env.data)
+        self.assertTrue(bool(result.metrics["ever_failed"][0]))
+        self.assertEqual(float(result.reward[0]), 0.0)
 
     def test_a_scrap_in_the_bin_without_gripper_contact_is_not_a_carry(self):
         result = self.place(self.bin_point())
@@ -108,7 +129,7 @@ class SweepCarryTest(unittest.TestCase):
                 self.env._task_runtime = None
                 self.assertEqual(observe.call_count, 3)
                 result = self.env.evaluate_task()
-                self.assertTrue(result.metrics["ever_failed"][0])
+                self.assertEqual(int(result.metrics["num_scraps_carried_by_gripper"][0]), 0)  # one tick: a flick
                 self.assertIn(self.ball, result.metrics["scraps_in_bin"][0])
                 self.assertFalse(result.success[0])
                 self.assertEqual(float(result.reward[0]), 0)
@@ -146,7 +167,8 @@ class SweepCarryContactRuleTest(unittest.TestCase):
     def score(self, ball_z):
         model = mujoco.MjModel.from_xml_string(self.XML)
         data = mujoco.MjData(model)
-        evaluator = SweepAwayEvaluator(model=model, spec=None)
+        # carry_min_s=0: these cases check the contact geometry of a single observation.
+        evaluator = SweepAwayEvaluator(model=model, spec=None, carry_min_s=0.0)
         evaluator.set_active_trash_joints(["trash_1_jnt"])
         data.qpos[_free_adr(model, "trash_1_jnt") + 2] = ball_z
         mujoco.mj_forward(model, data)
@@ -173,7 +195,6 @@ class SweepCarryContactRuleTest(unittest.TestCase):
         )  # lifted off the table, still pressed against the finger
         self.assertTrue(any("finger" in pair for pair in contacts))
         self.assertFalse(any("table_plane" in pair for pair in contacts))
-        self.assertTrue(bool(result.metrics["ever_failed"][0]))
         self.assertEqual(result.metrics["carried_scraps"][0], ["trash_1"])
 
 

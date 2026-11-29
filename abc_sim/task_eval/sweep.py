@@ -62,19 +62,21 @@ class SweepAwayEvaluator:
     parked behind the robot (x < 0) at table height, so height alone would count them.
 
     The scraps must be swept, not carried: by default (``fail_on_gripper_carry``)
-    an active scrap that touches a gripper while it touches none of its supports
-    (the table, the dustpan, the bin) is carried, and the episode fails for good
-    (no success, reward 0, ``ever_failed``). Brushing past a scrap that rests on
-    a support does not count. Native physics hooks observe contacts after every
+    an active scrap that touches a gripper for ``carry_min_s`` while it touches none
+    of its supports (the table, the dustpan, the bin) is carried. A carried scrap is
+    disqualified for good (no dustpan or bin credit, no success) and costs
+    ``carry_penalty``; with ``zero_episode_on_carry`` the whole episode instead scores
+    0 (``ever_failed``). Brushing past a scrap that rests on a support does not count. Native physics hooks observe contacts after every
     solved tick; ``evaluate_model_data`` reads the cached result without
     advancing the history.
 
     By default (``staged_reward``) the reward follows the sweep: 0.1 per tool
-    once a gripper pinches its handle (both fingers on the handle grip), 0.3/N
+    once a gripper pinches it (both fingers of one arm on its colliders), 0.3/N
     per scrap the brush swept onto the dustpan while it rests there, and 0.8/N
     per such scrap in the bin, so tools plus every scrap in the bin is 1.0. A
     scrap counts as brushed when the last thing that pushed it onto the dustpan
-    was the brush, directly or through another scrap the brush pushed; a
+    was the brush, directly or through another scrap the brush pushed, or nothing
+    (the moving dustpan scooped it); a
     gripper touching it afterwards cancels that until the brush sweeps it on
     again. Scraps that reach the bin any other way earn nothing and block
     success. Qpos-only scoring requires both ``staged_reward=False`` and
@@ -95,6 +97,9 @@ class SweepAwayEvaluator:
         bin_height_margin_m: float = 0.005,
         fail_on_gripper_carry: bool = True,
         staged_reward: bool = True,
+        carry_min_s: float = 0.2,
+        carry_penalty: float = 0.1,
+        zero_episode_on_carry: bool = False,
     ) -> None:
         self.model = model
         self.spec = spec
@@ -104,6 +109,15 @@ class SweepAwayEvaluator:
         self.bin_height_margin_m = float(bin_height_margin_m)
         self.fail_on_gripper_carry = bool(fail_on_gripper_carry)
         self.staged_reward = bool(staged_reward)
+        # A carry is gripper contact on an airborne scrap held for carry_min_s: a finger flicking a paper scrap for a
+        # physics tick is not a carry (54% of RL sweep episodes tripped the per-tick rule and were zeroed). A carried
+        # scrap can never earn dustpan or bin credit, blocks success and costs carry_penalty (reward floors at 0);
+        # tool and other scrap credit stay. zero_episode_on_carry restores the old whole-episode zero.
+        self.carry_min_s = float(carry_min_s)
+        self.carry_penalty = float(carry_penalty)
+        self.zero_episode_on_carry = bool(zero_episode_on_carry)
+        if not np.isfinite(self.carry_min_s) or self.carry_min_s < 0.0 or not 0.0 <= self.carry_penalty <= 1.0:
+            raise ValueError("carry_min_s must be >= 0 and carry_penalty in [0, 1]")
 
         self.trash_names, self._trash_qpos_addrs = self._resolve_trash_qpos_addrs(model)
         self._bin_qpos_adr = self._resolve_joint_qpos_adr(model, "bin_joint")
@@ -114,6 +128,7 @@ class SweepAwayEvaluator:
         self._max_scraps_in_bin = np.zeros((1,), dtype=np.int32)
         self._ever_success = np.zeros((1,), dtype=bool)
         self._carried = np.zeros((1, len(self.trash_names)), dtype=bool)
+        self._carry_started_at = np.full((1, len(self.trash_names)), np.nan)
         self._trash_geom_ids = [_body_geom_ids(model, name) for name in self.trash_names]
         self._gripper_geom_ids = gripper_geom_ids(model)
         self._support_geom_ids = (
@@ -161,6 +176,7 @@ class SweepAwayEvaluator:
         self._max_scraps_in_bin = np.zeros((self._nworld,), dtype=np.int32)
         self._ever_success = np.zeros((self._nworld,), dtype=bool)
         self._carried = np.zeros((self._nworld, len(self.trash_names)), dtype=bool)
+        self._carry_started_at = np.full((self._nworld, len(self.trash_names)), np.nan)
         self._reset_sweep_state()
 
     def after_reset(self, model: mujoco.MjModel, data: mujoco.MjData) -> None:
@@ -202,7 +218,11 @@ class SweepAwayEvaluator:
         carried = np.array(
             [bool(t & self._gripper_geom_ids) and not (t & self._support_geom_ids) for t in scraps], dtype=bool
         )
-        self._carried[0] |= carried
+        now = float(data.time)
+        started = self._carry_started_at[0]
+        started[carried & np.isnan(started)] = now
+        started[~carried] = np.nan
+        self._carried[0] |= carried & (now - np.where(np.isnan(started), now, started) >= self.carry_min_s - 1e-9)
         self._track_sweep(scraps, touching[num_trash:])
         self._result = self._score(np.asarray(data.qpos, dtype=np.float32)[None, :])
 
@@ -425,7 +445,10 @@ class SweepAwayEvaluator:
 
         denom = np.maximum(active_count, 1).astype(np.float32)
         staged = self.staged_reward
+        carried_mask = self._carried & self._active_trash_mask
         brushed = self._brushed & self._active_trash_mask
+        if self.fail_on_gripper_carry and not self.zero_episode_on_carry:
+            brushed &= ~carried_mask  # a carried scrap is disqualified for good
         if staged:
             brushed_in_bin = (in_bin_mask & brushed).sum(axis=1)
             brushed_on_pan = (self._on_pan & brushed & ~in_bin_mask).sum(axis=1)
@@ -434,12 +457,17 @@ class SweepAwayEvaluator:
             )
             success = (active_count > 0) & (brushed_in_bin == active_count)
         else:
-            reward = np.where(active_count > 0, num_scraps_in_bin.astype(np.float32) / denom, 0.0)
+            uncarried_in_bin = (in_bin_mask & ~carried_mask).sum(axis=1) if self.fail_on_gripper_carry else num_scraps_in_bin
+            reward = np.where(active_count > 0, uncarried_in_bin.astype(np.float32) / denom, 0.0)
             success = (active_count > 0) & (num_scraps_in_bin == active_count)
-        carried_mask = self._carried & self._active_trash_mask
-        failed = carried_mask.any(axis=1) if self.fail_on_gripper_carry else np.zeros_like(success)
-        success &= ~failed
-        reward = np.where(failed, 0.0, reward).astype(np.float32)
+        carry = carried_mask.any(axis=1) if self.fail_on_gripper_carry else np.zeros_like(success)
+        success &= ~carry
+        failed = carry & self.zero_episode_on_carry
+        if self.zero_episode_on_carry:
+            reward = np.where(failed, 0.0, reward)
+        elif self.fail_on_gripper_carry:
+            reward = np.maximum(reward - self.carry_penalty * carried_mask.sum(axis=1), 0.0)
+        reward = np.asarray(reward, dtype=np.float32)
         self._max_scraps_in_bin = np.maximum(self._max_scraps_in_bin, num_scraps_in_bin)
         self._ever_success |= success
 
