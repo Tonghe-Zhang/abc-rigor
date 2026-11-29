@@ -64,7 +64,7 @@ class BallTrayTest(unittest.TestCase):
         self.model = mujoco.MjModel.from_xml_string(
             '<mujoco><worldbody><geom name="table_plane" type="plane" size="1 1 .1"/>'
             '<body name="ball_tray" pos="0 0 .009"><freejoint name="ball_tray_joint"/>'
-            '<geom type="box" size=".15 .15 .01" mass="1"/>'
+            '<geom name="ball_tray_floor_collision" type="box" size=".15 .15 .01" mass="1"/>'
             '<geom name="ball_tray_left_handle_collision" type="box" size=".03 .01 .01" pos="0 .16 .02"/>'
             '<geom name="ball_tray_right_handle_collision" type="box" size=".03 .01 .01" pos="0 -.16 .02"/>'
             '<site name="ball_tray_center_site"/></body>'
@@ -84,9 +84,9 @@ class BallTrayTest(unittest.TestCase):
             model=self.model, spec=get_task_spec("ball_tray_balancing"), **options
         )
         self.evaluator.configure_from_randomization(self.model, self.randomization)
-        self.sample(0)
+        self.sample(0, reset=True)
 
-    def sample(self, timestamp, *, lifted=False, ball_inside=True, contact=True):
+    def sample(self, timestamp, *, lifted=False, ball_inside=True, contact=True, reset=False):
         z = 0.109 if lifted else (0.009 if contact else 0.025)
         position(self.model, self.data, "ball_tray_joint", [0, 0, z])
         position(
@@ -99,6 +99,10 @@ class BallTrayTest(unittest.TestCase):
         position(self.model, self.data, "right_finger_joint", [0, -0.16, z + 0.02])
         self.data.time = timestamp
         mujoco.mj_forward(self.model, self.data)
+        if reset:
+            self.evaluator.after_reset(self.model, self.data)
+        else:
+            self.evaluator.after_physics_step(self.model, self.data)
         return self.evaluator.evaluate_model_data(self.model, self.data)
 
     def test_recovered_ball_cannot_borrow_a_prior_complete_hold(self):
@@ -266,6 +270,7 @@ class BallTrayTest(unittest.TestCase):
                 self.assertEqual(state.metadata["balance_duration_s"], duration)
                 self.evaluator.reset()
                 self.evaluator.configure_from_randomization(self.model, state)
+                self.evaluator.after_reset(self.model, self.data)
                 result = self.evaluator.evaluate_model_data(self.model, self.data)
                 self.assertEqual(result.metrics["hold_duration_s"][0], duration)
                 runtime.after_reset(self.model, self.data, randomization=state)
@@ -299,7 +304,7 @@ class BallTrayTest(unittest.TestCase):
         self.assertTrue(runtime.debug_state()["complete"])
         self.assertEqual(runtime.observation_prompt(), prompt)
 
-    def test_env_shares_one_evaluation_per_control_step_and_after_reset(self):
+    def test_env_shares_observed_result_each_physics_step_and_after_reset(self):
         with tempfile.TemporaryDirectory() as directory:
             scene = Path(directory) / "tray.xml"
             mujoco.mj_saveLastXML(str(scene), self.model)
@@ -329,20 +334,20 @@ class BallTrayTest(unittest.TestCase):
                 self.assertEqual(obs["prompt"], WINDOW_PROMPT)
                 self.assertEqual(env.task_runtime_debug_state()["duration_s"], 10.0)
                 _, reward, _, _, step_info = env.step(np.empty(0), render_obs=False)
-                self.assertEqual(score.call_count, 2)
+                self.assertEqual(score.call_count, 5)
                 self.assertIs(env._task_runtime._balance_result, env._step_task_eval)
                 self.assertEqual(reward, env._step_task_eval.scalar_reward())
                 self.assertEqual(
                     step_info["task_success"], env._step_task_eval.scalar_success()
                 )
                 env.reset(seed=12)
-                self.assertEqual(score.call_count, 3)
+                self.assertEqual(score.call_count, 6)
                 self.assertFalse(env._step_task_eval.metrics["hold_complete"][0])
                 env.reload_from_model(env.model)
                 self.assertIsNone(env._step_task_eval)
                 self.assertIsNone(env._task_runtime._balance_result)
                 env.reset(seed=4)
-                self.assertEqual(score.call_count, 4)
+                self.assertEqual(score.call_count, 7)
                 self.assertIs(env._task_runtime._balance_result, env._step_task_eval)
 
     def test_env_rejects_unsupported_synchronized_tray_and_ball_motion(self):
@@ -375,6 +380,33 @@ class BallTrayTest(unittest.TestCase):
             fresh.metrics["ball_tray_local_pos"],
         )
         self.assertEqual(live.scalar_reward(), fresh.scalar_reward())
+
+    def test_native_scoring_is_invariant_to_physics_call_batching_and_extra_reads(self):
+        self.sample(1, lifted=True)
+        raised = self.data.qpos.copy()
+        results = []
+        states = []
+        for batch_size in (1, 17):
+            env = make_test_env(self, self.model, "ball_tray_balancing")
+            env.data.qpos[:] = raised
+            env.data.qvel[:] = 0
+            mujoco.mj_forward(env.model, env.data)
+            with mock.patch(
+                "abc_sim.env.mujoco.mj_fwdPosition", wraps=mujoco.mj_fwdPosition
+            ) as refresh:
+                for _ in range(170 // batch_size):
+                    env.apply_action(np.empty(0), physics_steps=batch_size)
+                    # Verifier/UI reads must not alter the timer or native contacts.
+                    first = env.evaluate_task()
+                    self.assertIs(env.evaluate_task(), first)
+                refresh.assert_not_called()
+            results.append(env.evaluate_task())
+            states.append(env.data.qpos.copy())
+        np.testing.assert_array_equal(states[0], states[1])
+        self.assertGreater(results[0].metrics["best_continuous_hold_s"][0], 0)
+        for key in ("best_continuous_hold_s", "continuous_hold_s", "overtime_s"):
+            np.testing.assert_array_equal(results[0].metrics[key], results[1].metrics[key])
+        np.testing.assert_array_equal(results[0].reward, results[1].reward)
 
 
 class ChessTest(unittest.TestCase):

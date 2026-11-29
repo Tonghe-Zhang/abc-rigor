@@ -90,13 +90,17 @@ def test_native_tray_initial_free_fall_is_safe_and_precontact_loss_terminates():
         # The native reset spawns one millimetre above the tray. Staying within
         # its footprint must remain safe even before any supported observation.
         env.data.time = 1.1
+        env._task_evaluator.after_physics_step(env.model, env.data)
         assert not env.evaluate_task().metrics["task_terminated"][0]
         env.data.joint("ball_tray_ball_joint").qpos[0] += 0.4
         mujoco.mj_forward(env.model, env.data)
+        env._task_evaluator.after_physics_step(env.model, env.data)
         assert not env.evaluate_task().metrics["task_terminated"][0]
         env.data.time = 2.099
+        env._task_evaluator.after_physics_step(env.model, env.data)
         assert not env.evaluate_task().metrics["task_terminated"][0]
         env.data.time = 2.101
+        env._task_evaluator.after_physics_step(env.model, env.data)
         assert env.evaluate_task().metrics["task_terminated"][0]
     finally:
         env.close()
