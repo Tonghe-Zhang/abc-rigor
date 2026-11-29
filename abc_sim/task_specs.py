@@ -210,11 +210,12 @@ _TASK_SPECS: tuple[SimTaskSpec, ...] = (
     SimTaskSpec(
         name="conveyor_pick",
         env_task="conveyor_pick",
-        prompt="pick objects from the conveyor belt and put them in the bin",
+        # The demonstrations and post-training documents use the bare task label.
+        prompt="conveyor_pick",
         description="Pick objects from a moving conveyor belt before they reach the end and place them into the bin.",
         evaluator_name="conveyor_pick_objects_in_bin",
         aliases=(
-            "conveyor_pick",
+            "pick objects from the conveyor belt and put them in the bin",
             "sim_conveyor_pick",
             "pick objects from the conveyor",
             "pick objects off a belt before they fall off the end",
@@ -350,11 +351,16 @@ _TASK_SPECS: tuple[SimTaskSpec, ...] = (
     SimTaskSpec(
         name="ball_tray_balancing",
         env_task="ball_tray_balancing",
-        prompt="keep the ball balanced on the tray for 10 to 15 seconds, then gently place the tray on the table",
-        description="Hold the lifted tray with the ball balanced for 10–15 seconds, then gently "
+        # Demonstrations and post-training use the per-episode requirement "balance the
+        # ball in the tray for at least X seconds" (X sampled in 5-15 s); the randomizer
+        # writes the live prompt and the evaluator scores that sampled target.
+        prompt="balance the ball in the tray for at least 10 seconds",
+        description="Hold the lifted tray with the ball balanced for the sampled duration, then gently "
         "place it on the table with the ball still on it.",
         evaluator_name="ball_tray_balancing",
+        evaluator_options=(("hold_window_s", None),),
         aliases=(
+            "keep the ball balanced on the tray for 10 to 15 seconds, then gently place the tray on the table",
             "ball tray balancing",
             "ball-on-tray balancing",
             "ball on tray balancing",
@@ -435,14 +441,14 @@ _TASK_SPECS: tuple[SimTaskSpec, ...] = (
     SimTaskSpec(
         name="pouring",
         env_task="pour",
-        prompt="pour from one container into another",
+        prompt="pouring beads",
         evaluator_name="pour_beads_in_container",
-        aliases=("sim_pouring", "sim_pouring_beads", "pour"),
+        aliases=("pour from one container into another", "sim_pouring", "sim_pouring_beads", "pour"),
     ),
     SimTaskSpec(
         name="hang_mug_on_mug_rack",
         env_task="mug_tree",
-        prompt="hang mug on mug rack",
+        prompt="hang the mug on the mug rack",
         evaluator_name="mug_on_rack_v2",
         # These three handles cannot pass over a rack branch at the sampled
         # scales. The remaining sixteen variants have collision-free fits.
@@ -453,6 +459,7 @@ _TASK_SPECS: tuple[SimTaskSpec, ...] = (
             ),
         ),
         aliases=(
+            "hang mug on mug rack",
             "sim_hang_mug_on_mug_rack",
             "sim_hang_the_mug_on_the_mug_rack",
             "mug_tree",

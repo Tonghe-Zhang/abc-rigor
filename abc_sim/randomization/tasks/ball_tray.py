@@ -6,6 +6,7 @@ import mujoco
 import numpy as np
 
 from abc_sim.task_eval.ball_tray import (
+    format_hold_prompt,
     HOLD_WINDOW_S,
     format_window_prompt,
     sample_hold_duration_s,
@@ -144,7 +145,7 @@ class BallTrayBalancingRandomizer(SceneRandomizer):
                 _BALL_TRAY_BALL_JOINT: ball_scale,
             },
             metadata={
-                "prompt": format_window_prompt(HOLD_WINDOW_S),
+                "prompt": format_hold_prompt(balance_duration_s),
                 "prompt_type": "ball_tray_balancing",
                 "ball_body": _BALL_TRAY_BALL_BODY,
                 "ball_joint": _BALL_TRAY_BALL_JOINT,

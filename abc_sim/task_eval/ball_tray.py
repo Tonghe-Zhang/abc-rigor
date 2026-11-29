@@ -33,7 +33,10 @@ _HOLD_REWARD = 0.8
 _PLACEMENT_REWARD = 0.1
 _OVERTIME_PENALTY_PER_S = 0.02
 _OVERTIME_PENALTY_CAP = 0.2
-_BALL_FLOOR_GAP_TOLERANCE_M = 1e-5
+# Expert demonstrations show 10-30 um solver separations between a rolling ball and the
+# tray floor for at most 0.1 s while the ball is plainly held; treat those as support.
+_BALL_FLOOR_GAP_TOLERANCE_M = 5e-4
+_BALL_SUPPORT_GRACE_S = 0.15
 
 
 def _touching(data: mujoco.MjData, first: set[int], second: set[int]) -> bool:
@@ -217,6 +220,7 @@ class BallTrayBalancingEvaluator:
         self._drop_terminated = np.zeros(self._nworld, dtype=bool)
         self._rest_tray_z: np.ndarray | None = None
         self._handles_seen_at = np.full(self._nworld, np.nan)
+        self._support_seen_at = np.full(self._nworld, np.nan)
         self._settle_started_at = np.full(self._nworld, np.nan)
         self._settle_qualified = np.zeros(self._nworld, dtype=bool)
         self._gentle_touch = np.zeros(self._nworld, dtype=bool)
@@ -408,7 +412,6 @@ class BallTrayBalancingEvaluator:
             np.asarray(metrics["inside_tray"], dtype=bool),
             np.logical_not(np.asarray(metrics["ball_dropped"], dtype=bool)),
         )
-        current_balanced &= np.asarray(metrics["ball_tray_supported"], dtype=bool)
         current_balanced &= ~np.asarray(metrics["ball_table_contact"], dtype=bool)
         if current_balanced.ndim == 0:
             current_balanced = current_balanced[None]
@@ -433,6 +436,10 @@ class BallTrayBalancingEvaluator:
                 "Simulation time must be finite and cannot move backwards without reset"
             )
         self._last_time_s = now.copy()
+        # Like the handles, support may lapse briefly without breaking a hold.
+        supported = np.asarray(metrics["ball_tray_supported"], dtype=bool)
+        self._support_seen_at[supported] = now[supported]
+        current_balanced &= now - self._support_seen_at <= _BALL_SUPPORT_GRACE_S
         return self._earned_credit_result(
             metrics, current_balanced, lifted, tray_lift, now
         )
