@@ -44,7 +44,7 @@ MIX = {"bag": 0.5, "place": 0.25, "pick": 0.25}
 MIX_STREAM = 5101
 _ENV_KEYS = ("grasp_hold_s", "preset", "mix", "randomize_background", "background_dir", "background_id", "layout",
              "tongs_pad_torsion", "grip_kp", "grip_kv", "grip_force", "grip_delay_s", "replay_layout", "replay_tex_dir",
-             "hardware_variant")
+             "hardware_variant", "fast")
 PP_PRESET = {"bag": "bag", "tray": "tray", "bowl": "bowl"}
 LAYOUT_STREAM = 7741
 # Torsional friction (m) of the explicit gripper-pad <-> tongs pairs.  The packs hard-code 0.012 (not fitted).
@@ -271,6 +271,56 @@ def _install_station_hook(variant) -> None:
     robot_v4.attach_robot = attach_robot
 
 
+def _install_fast_hook(fast) -> None:
+    """``fast``: wrap the pack's tongs builder (tongs_r3c4_variants.add) so the two silicone tet-flex heads become one
+    rigid mesh geom each (see fast.py).  Falsy = the calibrated flex heads (default)."""
+    import bread_reward as BR
+    import tongs_r3c4_variants as TV
+    from . import fast as F
+
+    core = BR._TongsCore
+    if not hasattr(core._bind, "_abc_orig"):   # pack bug: _owners indexes fown[0] even when the model has no flex
+        bind0 = core._bind
+
+        def _bind(self, m):
+            out = bind0(self, m)
+            if len(self.fown) == 0:
+                self.fown = np.full(1, BR.NONE, np.int64)
+            return out
+
+        _bind._abc_orig = bind0
+        core._bind = _bind
+    orig = getattr(TV.add, "_abc_orig", TV.add)
+    if not fast:
+        TV.add = orig
+        return
+
+    def add(spec, *a, **k):
+        out = orig(spec, *a, **k)
+        F.rigidify_heads(spec)
+        return out
+
+    add._abc_orig = orig
+    TV.add = add
+
+
+def _fast_opt(task_kwargs: dict):
+    """task_kwargs ``fast`` wins; else env ABC_TONGS_FAST (1/true/yes -> True, "heads" -> rigid heads only, 0/empty -> off)
+    so any launcher (deploy-anything, sky yaml, CLI) can switch on fast mode without plumbing task_kwargs."""
+    if "fast" in task_kwargs:
+        return task_kwargs["fast"]
+    v = os.environ.get("ABC_TONGS_FAST", "").strip().lower()
+    if v == "heads":
+        return "heads"
+    return v in ("1", "true", "yes", "on")
+
+
+def _fast_kw(fast, kw: dict, bag: bool) -> None:
+    """fast=True also swaps the shell-flex paper bag for the pack's rigid box proxy; fast="heads" keeps the flex bag."""
+    if fast and fast != "heads" and bag:
+        kw.setdefault("bag_model", "rigid")
+
+
 def _set_gripper_servo(m, kp: float, kv: float, fmax: float) -> list[int]:
     """Identified finger servo on the compiled model (see GRIP_KP): every ``*_gripper`` position actuator."""
     return abc_hw.set_gripper_servo(m, kp, kv, fmax)
@@ -450,6 +500,8 @@ class TongsAbcEnv:
         _install_torsion_hook(self.task_kwargs.get("tongs_pad_torsion", TONGS_PAD_TORSION))
         rl = self.task_kwargs.get("replay_layout") if self.kind == "bag" else None
         _install_replay_hook(_replay_lay(rl, self.task_kwargs.get("replay_tex_dir")) if rl else None)
+        _install_fast_hook(_fast_opt(self.task_kwargs))
+        _fast_kw(_fast_opt(self.task_kwargs), kw, self.kind == "bag")
         if rl:
             kw.setdefault("n_breads", 4)
         if self.kind == "bag":
@@ -491,6 +543,8 @@ class TongsAbcEnv:
         _install_station_hook(self.variant)
         _install_torsion_hook(self.task_kwargs.get("tongs_pad_torsion", TONGS_PAD_TORSION))
         _install_replay_hook(None)
+        _install_fast_hook(_fast_opt(self.task_kwargs))
+        _fast_kw(_fast_opt(self.task_kwargs), kw, True)
         kw.setdefault("bowl_dir", os.path.join(str(PACKS["place"].path()), "code", "sim4", "bowls"))
         self.task = recep.classes()[2](seed=seed, **kw)
         self.kind = self.task.directive["dest"]
