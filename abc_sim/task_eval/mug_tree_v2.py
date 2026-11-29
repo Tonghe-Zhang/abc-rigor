@@ -27,6 +27,10 @@ class MugOnRackV2Evaluator:
     minimum_weight_fraction = 0.5
     max_penetration_m = 0.002
     robot_force_tolerance_n = 1e-6
+    # Contact chatter makes a resting mug's speed and peg load flicker for a few physics ticks (expert hangs show
+    # 2-16% of ticks over the speed limit and load hopping between neighbouring pegs). Dropouts this short keep the
+    # settling clock running; a longer one restarts it.
+    eligibility_grace_seconds = 0.1
 
     def __init__(self, *, model, spec):
         self.model, self.spec = model, spec
@@ -61,6 +65,8 @@ class MugOnRackV2Evaluator:
         self._data = self._previous_time = self._result = None
         self._settling = np.zeros((len(self._bodies), len(self._pegs)))
         self._previous_eligible = np.zeros_like(self._settling, dtype=bool)
+        self._since_eligible = np.full(len(self._bodies), np.inf)
+        self._mug_settling = np.zeros(len(self._bodies))
         self._max_hanging = 0
         self._ever_success = False
 
@@ -156,7 +162,20 @@ class MugOnRackV2Evaluator:
         self._settling = np.where(eligible & self._previous_eligible, self._settling + elapsed, 0.0)
         self._previous_eligible = eligible
         qualified_pegs = eligible & (self._settling >= self.settling_seconds)
-        hanging = qualified_pegs.any(axis=1)
+        # Per mug: threaded on some peg, rack pegs together carry at least the weight fraction, and the release,
+        # stability and penetration conditions hold -- with short dropouts tolerated.
+        mug_eligible = (
+            threaded.any(axis=1)
+            & (support.sum(axis=1) >= self.minimum_weight_fraction * self._weights)
+            & released
+            & stable[:-1]
+            & stable[-1]
+            & (penetration <= self.max_penetration_m)
+        )
+        self._since_eligible = np.where(mug_eligible, 0.0, self._since_eligible + elapsed)
+        within_grace = self._since_eligible <= self.eligibility_grace_seconds
+        self._mug_settling = np.where(within_grace, self._mug_settling + elapsed, 0.0)
+        hanging = qualified_pegs.any(axis=1) | (within_grace & (self._mug_settling >= self.settling_seconds))
         num_hanging = int(hanging.sum())
         success = num_hanging == len(self._bodies)
         self._max_hanging = max(self._max_hanging, num_hanging)
