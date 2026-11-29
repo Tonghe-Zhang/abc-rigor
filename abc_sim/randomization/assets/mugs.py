@@ -249,6 +249,31 @@ def _mug_rewrite_home_keyframe(root: _ET.Element, active_body_names: tuple[str, 
         home_key.set("qpos", _format_float_list([*object_qpos, *arm_qpos]))
 
 
+# Mug-rack size randomization: scale_states keys (not joints) for the rack mesh's horizontal and vertical
+# factors. The rack body is rotated +90 deg about x, so mesh-local y is world up. Its base sits 0.152 m below
+# the body origin at unit scale (measured from the compiled base collider), so a height factor h moves the
+# origin by 0.152 * (h - 1) to keep the base on the table. Peg geometry for scoring is measured from the
+# compiled collision meshes (mug_hanging_geometry.measure_rack_pegs) and follows the scale.
+MUG_RACK_WIDTH_SCALE_KEY = "mug_tree_width_scale"
+MUG_RACK_HEIGHT_SCALE_KEY = "mug_tree_height_scale"
+_MUG_RACK_BASE_BELOW_ORIGIN_M = 0.152
+
+
+def _mug_scale_rack(root: _ET.Element, width: float, height: float) -> None:
+    asset_elem = root.find("asset")
+    for mesh in asset_elem.findall("mesh"):
+        name = mesh.get("name", "")
+        if name != "mug_tree" and not name.startswith("mug_tree_col_"):
+            continue
+        sx, sy, sz = (float(value) for value in mesh.get("scale", "1 1 1").split())
+        mesh.set("scale", f"{sx * width:.6g} {sy * height:.6g} {sz * width:.6g}")
+    body = root.find(".//body[@name='mug_tree']")
+    if body is None:
+        raise ValueError("Mug tree scene XML is missing body 'mug_tree'")
+    x, y, z = (float(value) for value in body.get("pos").split())
+    body.set("pos", f"{x:.6g} {y:.6g} {z + _MUG_RACK_BASE_BELOW_ORIGIN_M * (height - 1.0):.6g}")
+
+
 def _build_mug_scene_xml(
     *,
     task_name: str,
@@ -302,6 +327,11 @@ def _build_mug_scene_xml(
         for asset in variant_assets:
             asset_elem.append(asset)
         _mug_replace_body_contents(wrapper, imported_body)
+
+    width = float(scale_states.get(MUG_RACK_WIDTH_SCALE_KEY, 1.0))
+    height = float(scale_states.get(MUG_RACK_HEIGHT_SCALE_KEY, 1.0))
+    if task_name == "mug_tree" and (width, height) != (1.0, 1.0):
+        _mug_scale_rack(root, width, height)
 
     return _resolve_scene_xml_paths(_ET.tostring(root, encoding="unicode"), base_dir)
 

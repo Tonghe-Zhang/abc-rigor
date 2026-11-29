@@ -7,6 +7,8 @@ import mujoco
 import numpy as np
 
 from ..assets.mugs import (
+    MUG_RACK_HEIGHT_SCALE_KEY,
+    MUG_RACK_WIDTH_SCALE_KEY,
     _MUG_BASE_SCENE_XMLS,
     _MUG_DEFAULT_VARIANT,
     _MUG_FLIP_MUG_MARGIN_M,
@@ -492,6 +494,19 @@ class MugTreeRandomizer(MugVariantRandomizer):
         ("teal_paint", (0.12, 0.48, 0.46)),
         ("orange_paint", (0.76, 0.37, 0.09)),
     )
+
+    # Rack size (sim2real): real mug trees differ in height and arm spread. Factors are relative to the
+    # modelled 30 cm rack: 24-37.5 cm tall, 0.85-1.2x arm spread and peg thickness.
+    rack_width_scale_range = (0.85, 1.2)
+    rack_height_scale_range = (0.8, 1.25)
+
+    def _sample_scale_states(self, rng: np.random.Generator) -> dict[str, float]:
+        scale_states = super()._sample_scale_states(rng)
+        if self._env_ref is None:
+            return scale_states
+        scale_states[MUG_RACK_WIDTH_SCALE_KEY] = float(rng.uniform(*self.rack_width_scale_range))
+        scale_states[MUG_RACK_HEIGHT_SCALE_KEY] = float(rng.uniform(*self.rack_height_scale_range))
+        return scale_states
 
     def _apply_rack_finish(self, model, finish: str) -> None:
         """Update only texture/material buffers, retaining the compiled scene."""
