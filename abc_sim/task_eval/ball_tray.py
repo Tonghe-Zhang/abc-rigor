@@ -29,8 +29,11 @@ TRAY_HANDLE_GEOMS = (
 )
 _HANDLE_GRACE_S = 0.1
 _LIFT_REWARD = 0.1
-_HOLD_REWARD = 0.8
-_PLACEMENT_REWARD = 0.1
+# Success is the safe placement after the hold. With 0.8 on the hold, RL learned to hold (35% of episodes reach the
+# target) and then drop the ball (only 3 of 240 placed): losing the ball after the hold cost 0.1. Weighting the
+# placement as 0.4 makes completing the task worth as much as most of the hold.
+_HOLD_REWARD = 0.5
+_PLACEMENT_REWARD = 0.4
 _OVERTIME_PENALTY_PER_S = 0.02
 _OVERTIME_PENALTY_CAP = 0.2
 # Expert demonstrations show 10-30 um solver separations between a rolling ball and the
