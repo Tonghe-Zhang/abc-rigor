@@ -35,6 +35,7 @@ def _quat_to_rotmat_batch(quat_batch: np.ndarray) -> np.ndarray:
 
 
 _TOOL_HANDLES = ("brush_handle_grip", "dustpan_handle_grip")
+_TOOL_BODIES = ("brush", "dustpan")
 _TOOL_CREDIT = 0.1  # per tool, once, for a pinch on its handle
 _DUSTPAN_CREDIT = 0.3  # per brushed scrap resting on the dustpan, divided by the active count
 _BIN_CREDIT = 0.8  # per brushed scrap in the bin, divided by the active count
@@ -120,7 +121,14 @@ class SweepAwayEvaluator:
         )
         self._brush_geom_ids = _body_geom_ids(model, "brush")
         self._pan_geom_ids = _body_geom_ids(model, "dustpan") - _named_geom_ids(model, "dustpan_handle_grip")
-        self._handle_geom_ids = [_named_geom_ids(model, name) for name in _TOOL_HANDLES]
+        # A grasp is both fingers of one arm on any collider of the tool. The brush's named handle_grip box sits
+        # away from where experts hold it (their fingers pinch its unnamed handle meshes): requiring that box
+        # credited the brush in 3 of 22 expert sweeps, against 22 of 22 for any brush collider.
+        self._handle_geom_ids = [
+            {g for g in _body_geom_ids(model, body) if model.geom_contype[g] or model.geom_conaffinity[g]}
+            | _named_geom_ids(model, name)
+            for body, name in zip(_TOOL_BODIES, _TOOL_HANDLES)
+        ]
         self._trash_owner = {geom: index for index, geoms in enumerate(self._trash_geom_ids) for geom in geoms}
         # Contact keys: 0..n-1 are scraps, n.. are tool handles.
         self._contact_owner = {
@@ -230,7 +238,9 @@ class SweepAwayEvaluator:
                 pusher = int(actor[indices].max())
             actor[indices] = pusher
         arrived = on_pan & ~self._on_pan[0]
-        self._brushed[0, arrived] = actor[arrived] == _BRUSH
+        # Tool-moved arrivals count: brushed, or scooped by the moving dustpan with no other pusher (an expert sweep
+        # lost a binned scrap that way). A gripper push never counts, and gripper contact later cancels the credit.
+        self._brushed[0, arrived] = actor[arrived] != _GRIPPER
         self._brushed[0, actor == _GRIPPER] = False
         self._on_pan[0] = on_pan
 

@@ -108,6 +108,20 @@ class SweepStagedRewardTest(unittest.TestCase):
         self.assertEqual(self.score(one_in), (False, round(0.2 + (0.8 + 0.3) / 2, 4)))
         self.assertEqual(self.score(self.state(trash_1_jnt=BIN_POINT, trash_2_jnt=BIN_POINT)), (True, 1.0))
 
+    def test_pinching_any_tool_collider_is_a_grasp(self):
+        # Experts hold the brush by its unnamed handle meshes, not only the named grip box.
+        left, right = pinching(np.asarray(AWAY["brush_jnt"]))  # the brush head
+        result = self.state(left_finger_jnt=left, right_finger_jnt=right)
+        self.assertEqual(result.metrics["tools_grasped"][0].tolist(), [True, False])
+        self.assertEqual(self.score(result), (False, 0.1))
+
+    def test_a_scrap_scooped_by_the_dustpan_counts_as_swept(self):
+        # Nothing pushed the scrap: the moving dustpan slid under it.
+        result = self.state(trash_1_jnt=on_pan())
+        self.assertEqual(int(result.metrics["num_brushed_scraps_on_dustpan"][0]), 1)
+        self.assertEqual(self.score(result), (False, 0.15))
+        self.assertEqual(int(self.state(trash_1_jnt=BIN_POINT).metrics["num_brushed_scraps_in_bin"][0]), 1)
+
     def test_a_scrap_pushed_onto_the_dustpan_by_a_finger_earns_nothing(self):
         self.grasp_tools()
         scrap = on_pan()
