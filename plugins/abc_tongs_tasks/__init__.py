@@ -43,7 +43,8 @@ PP_PACKS = ("pick", "place")
 MIX = {"bag": 0.5, "place": 0.25, "pick": 0.25}
 MIX_STREAM = 5101
 _ENV_KEYS = ("grasp_hold_s", "preset", "mix", "randomize_background", "background_dir", "background_id", "layout",
-             "tongs_pad_torsion", "grip_kp", "grip_kv", "grip_force", "grip_delay_s", "replay_layout", "replay_tex_dir")
+             "tongs_pad_torsion", "grip_kp", "grip_kv", "grip_force", "grip_delay_s", "replay_layout", "replay_tex_dir",
+             "hardware_variant")
 PP_PRESET = {"bag": "bag", "tray": "tray", "bowl": "bowl"}
 LAYOUT_STREAM = 7741
 # Torsional friction (m) of the explicit gripper-pad <-> tongs pairs.  The packs hard-code 0.012 (not fitted).
