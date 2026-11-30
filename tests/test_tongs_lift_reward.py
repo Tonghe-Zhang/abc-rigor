@@ -149,12 +149,14 @@ def test_invalid_grasps_never_earn_lift_reward(gate, owners):
     assert ev._reward() == 0.0
 
 
-@pytest.mark.parametrize("pads", ((11, 12), (21, 22), (11, 12, 21, 22)))
-def test_gripper_enclosing_both_halves_does_not_qualify(gate, pads):
+@pytest.mark.parametrize("owners", ((31, 31, 32, 32), (32, 32, 31, 31)))
+@pytest.mark.parametrize("pads", ((11,), (12,), (21,), (22,), (11, 12), (21, 22), (11, 12, 21, 22)))
+def test_gripper_enclosing_both_halves_does_not_qualify(gate, pads, owners):
     wrap, br = gate
     ev = wrap(_PackEvaluator(br), hold_steps=2)
-    contacts = _contacts()
-    contacts += [(pad, 32 if pad in (11, 12) else 31) for pad in pads]
+    contacts = _contacts(owners)
+    assigned = dict(zip((11, 12, 21, 22), owners))
+    contacts += [(pad, 32 if assigned[pad] == 31 else 31) for pad in pads]
     for _ in range(4):
         _step(ev, contacts)
     assert ev.stable_run == 0
