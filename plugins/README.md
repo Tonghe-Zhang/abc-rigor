@@ -27,6 +27,12 @@ per-episode 14841 / 74 / 30 N servo was removed: replaying the recorded 019cd8ca
 the delay. open_cap keeps its portable's solver options (Euler / elliptic /
 impratio 10).
 
+`tongs_pick_place` initializes its arms from `get_i2rt_sim_config()` and opens
+both grippers before the scene's settling steps. Replay resets preserve this
+prepared home pose. `plugins/e2e/tongs_open_reset.py` checks the arm pose,
+open grippers, delayed closing command, and replay reset with the published
+asset packs. `open_cap` retains its recorded initial pose.
+
 ### Suggestion: use this real-data-fitted gripper for ALL abc-rigor tasks
 
 The stock abc-rigor linear gripper (one-model `YamGripperCfg`: kp 400 / kv 14, no force cap, no delay) has never
