@@ -180,6 +180,21 @@ def build(seed: int, opts: dict | None = None, variant=None) -> dict:
     return out
 
 
+def _hide_legacy_wrist_visuals(model) -> None:
+    """Hide retained wrist shells when the calibrated gripper supplies its housing."""
+    for side in ("left", "right"):
+        replacement = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, f"{side}_gripper")
+        if replacement < 0:
+            continue
+        wrist = model.body(f"{side}_link_6").id
+        start = int(model.body_geomadr[wrist])
+        for geom in range(start, start + int(model.body_geomnum[wrist])):
+            if (model.geom_type[geom] == mujoco.mjtGeom.mjGEOM_MESH
+                    and model.geom_group[geom] == 2
+                    and not (model.geom_contype[geom] or model.geom_conaffinity[geom])):
+                model.geom_group[geom] = 4
+
+
 # ======================================================================================================== fixture
 FIXTURE = "obj_file_holder"     # the portable's file holder (bookshelf); its support group = holder + the books in it
 P_FIXTURE = 0.3                 # probability the fixture group is in a seed's scene
@@ -630,6 +645,7 @@ class CapAbcEnv:
             if missing:
                 raise RuntimeError(f"policy cameras {missing} missing from the compiled scene")
         m, d, R = self.model, self.data, sc["R"]
+        _hide_legacy_wrist_visuals(m)
         # gripper: ONE setup for every task -- the fleet-identified servo + transport delay (abc_hw.GRIP_*), the same
         # as the tongs tasks.  (The portable's per-episode 14841 / 74 / 30 N servo was dropped 2026-11-29: replaying the
         # recorded 019cd8ca episode gives the same arm / gripper / lid outcome with either, and the fleet fit matches
