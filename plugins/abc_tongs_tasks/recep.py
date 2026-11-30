@@ -106,6 +106,8 @@ _CACHE: dict = {}
 
 def classes():
     """(TongPickPlaceEnv, TongPPEval, TongPickPlaceTask) bound to the currently imported pack modules."""
+    from . import FINGER_OPEN
+
     import bread_env_v3 as BE3
     import bread_env_v4 as BE4
     import bread_reward as BR
@@ -424,7 +426,24 @@ def classes():
             for a in self._act:
                 j = m.actuator_trnid[m.actuator(a).id, 0]
                 self._jq.append(m.jnt_qposadr[j]); self._jv.append(m.jnt_dofadr[j])
-            d.ctrl[:] = np.clip(0.0, self.action_low, self.action_high)
+            from abc_sim.config import get_i2rt_sim_config
+
+            robots = get_i2rt_sim_config().robots
+            home = {
+                f"{side}_joint{index + 1}": angle
+                for side, robot in robots.items()
+                for index, angle in enumerate(robot.init_q[:6])
+            }
+            for side, robot in robots.items():
+                name = f"{side}_gripper"
+                home[name] = robot.init_q[6] * FINGER_OPEN
+            target = np.array([home[name] for name in self.action_names])
+            if not np.isfinite(target).all() or np.any(target < self.action_low) or np.any(target > self.action_high):
+                raise ValueError("ABC home pose must lie within the tongs actuator limits")
+            d.qpos[self._jq] = target
+            d.qvel[self._jv] = 0
+            d.ctrl[:] = target
+            mujoco.mj_forward(m, d)
             for _ in range(BT.SETTLE_STEPS):
                 mujoco.mj_step(m, d)
             pp = self.env.params["pick_place"]
