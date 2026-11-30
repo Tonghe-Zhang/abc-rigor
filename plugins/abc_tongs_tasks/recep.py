@@ -6,7 +6,7 @@ Per seed (own streams, independent of the pack's scene streams):
   k targets     1, 2 or 3 (uniform).  Each slot is a library bread with p 0.75 (bag) / 0.5 (tray, bowl), else a real
                 pick-catalogue object of a new class.  All breads in the scene are targets (they start on the bread tray).
   distractors   2-4 real catalogue objects, all of classes not used by any target (the prompt never needs "which one").
-  tong pose     robot-right in 80% of scenes, robot-left otherwise; tips always point away from the robot.
+  tong pose     always robot-right; tips always point away from the robot.
 Evaluator (TongPPEval) = the pack's bread -> bag tongs evaluator with the catalogue targets / distractors registered as extra
 "bread" keys (50+i): success = every target released inside the receptacle, resting, supported, carried with the tongs;
 Each target's first genuine tongs lift earns 0.5/N permanently; its current valid placement earns 0.5/N.
@@ -26,7 +26,7 @@ P_DEST = {"bag": 0.5, "tray": 0.25, "bowl": 0.25}
 N_TARGETS = (1, 2, 3)
 N_DISTRACTORS = (2, 4)
 P_BREAD = {"bag": 0.75, "tray": 0.5, "bowl": 0.5}
-STREAMS = dict(dest=131, objects=132, poses=133, recep=134, tong_side=135)
+STREAMS = dict(dest=131, objects=132, poses=133, recep=134)
 PALETTE = dict(lavender=(0.55, 0.545, 0.625), black=(0.08, 0.08, 0.09), white=(0.88, 0.88, 0.86),
                beige=(0.76, 0.69, 0.57), grey=(0.45, 0.47, 0.50), dark_green=(0.18, 0.30, 0.24))
 BOWL_SCALE, TRAY2_SCALE = (1.6, 1.9), (0.85, 1.0)
@@ -220,7 +220,6 @@ def classes():
             so = dict(seeds_override or {})
             R = {k: np.random.default_rng([int(so.pop(f"pp_{k}", seed)), s]) for k, s in STREAMS.items()}
             self._RR = R
-            self._tong_right = bool(R["tong_side"].random() < 0.8)
             p = dict(P_DEST if p_dest is None else p_dest)
             ks = [k for k in P_DEST if p.get(k, 0) > 0]
             pv = np.asarray([float(p[k]) for k in ks])
@@ -340,9 +339,8 @@ def classes():
         def _sample_layout(self):
             """Place the full scene with reachable tongs opening along station +X."""
             cfg = deepcopy(BE3.LAYOUT)
-            # Station +Y is robot-left. Keep each side's hinge clear of the midline.
-            low, high = cfg["tongs"]["y"]
-            cfg["tongs"]["y"] = (low, -0.06) if self._tong_right else (0.06, high)
+            # Station +Y is robot-left. Keep the hinge on robot-right.
+            cfg["tongs"]["y"] = (cfg["tongs"]["y"][0], -0.06)
             cfg["tongs"]["yaw"] = (0.0, 0.0)
             return BE4.sample_layout_robot(self._R["scene_layout"], BE3.LAYOUT_TONGS_L, cfg=cfg)
 

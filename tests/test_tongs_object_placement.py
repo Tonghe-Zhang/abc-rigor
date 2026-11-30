@@ -245,10 +245,8 @@ def joint_scene(scene, monkeypatch):
     return env, draws
 
 
-@pytest.mark.parametrize("right, expected_y", [(True, (-0.48, -0.06)), (False, (0.06, 0.48))])
-def test_tong_layout_preserves_native_clearance_and_faces_away(scene, monkeypatch, right, expected_y):
+def test_tong_layout_preserves_native_clearance_and_faces_away(scene, monkeypatch):
     env = scene.sampler([], np.random.default_rng(9))
-    env._tong_right = right
     env._R = {"scene_layout": np.random.default_rng(7)}
     native = sys.modules["bread_env_v3"]
     native.LAYOUT_TONGS_L = 0.31
@@ -261,10 +259,10 @@ def test_tong_layout_preserves_native_clearance_and_faces_away(scene, monkeypatc
 
     def draw(rng, length, *, cfg):
         assert rng is env._R["scene_layout"] and length == 0.31
-        assert cfg["tongs"] == {"y": expected_y, "yaw": (0.0, 0.0), "reach": 0.55}
+        assert cfg["tongs"] == {"y": (-0.48, -0.06), "yaw": (0.0, 0.0), "reach": 0.55}
         assert cfg["tray"] == native.LAYOUT["tray"] and cfg["margin"] == 0.03
         calls.append(cfg)
-        return {"tongs": [0.65, np.mean(expected_y), 0.0]}
+        return {"tongs": [0.65, -0.27, 0.0]}
 
     monkeypatch.setattr(sys.modules["bread_env_v4"], "sample_layout_robot", draw, raising=False)
     first, second = env._sample_layout(), env._sample_layout()
