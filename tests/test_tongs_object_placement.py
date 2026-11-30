@@ -221,3 +221,80 @@ def test_recorded_target_footprints_fit_unchanged_static_layout(scene, monkeypat
         assert np.all(quad.min(0) >= [0.33, -0.51])
         assert np.all(quad.max(0) <= [1.11, 0.51])
         occupied.append(quad)
+
+
+@pytest.fixture
+def joint_scene(scene, monkeypatch):
+    env = scene.sampler([scene.info("required")], np.random.default_rng(9))
+    env.dest, env.nb = "tray", 0
+    env.rec = {"kind": "tray", "scale": 1.0}
+    env.layout = {"draw": 0}
+    env._R = {"scene_layout": np.random.default_rng(7)}
+    env._pick_blocked = lambda: []
+    env._rec_rect = lambda: (-0.1, 0.1, -0.1, 0.1)
+    env._place_rec_shrink = lambda blocked: (0.7, 0.3, 0.0)
+    module = sys.modules["bread_env_v3"]
+    module.LAYOUT_TONGS_L = 0.31
+    draws = []
+
+    def sample_layout(rng, length):
+        assert rng is env._R["scene_layout"] and length == 0.31
+        draws.append(len(draws) + 1)
+        return {"draw": draws[-1]}
+
+    module.sample_layout = sample_layout
+    return env, draws
+
+
+def test_scene_resamples_layout_without_dropping_targets_or_accumulating_shrink(scene, joint_scene):
+    env, draws = joint_scene
+    targets = list(env._tpool)
+    seen = []
+
+    def place(blocked):
+        seen.append((env.layout["draw"], env.rec["scale"], list(env._tpool)))
+        if env.layout["draw"] == 0:
+            env.rec["scale"] = 0.6
+            raise scene.module._PlacementError("crowded layout")
+        return [(targets[0], (0.7, 0.0), 0.0)]
+
+    env._place_objs = place
+    placements, pose = env._place_scene()
+    assert placements == [(targets[0], (0.7, 0.0), 0.0)]
+    assert pose == (0.7, 0.3, 0.0)
+    assert seen == [(0, 1.0, targets), (1, 1.0, targets)]
+    assert draws == [1] and env._layout_attempts == 2
+    assert env.rec["pose"] == [0.7, 0.3, 0.0]
+
+
+def test_feasible_initial_scene_does_not_advance_layout_stream(joint_scene):
+    env, draws = joint_scene
+    expected = [(env._tpool[0], (0.7, 0.0), 0.0)]
+    env._place_objs = lambda blocked: expected
+    assert env._place_scene() == (expected, (0.7, 0.3, 0.0))
+    assert draws == [] and env._layout_attempts == 1
+
+
+def test_scene_resampling_does_not_swallow_unrelated_runtime_error(joint_scene):
+    env, draws = joint_scene
+
+    def broken(blocked):
+        raise RuntimeError("broken collision data")
+
+    env._place_objs = broken
+    with pytest.raises(RuntimeError, match="broken collision data"):
+        env._place_scene()
+    assert draws == []
+
+
+def test_scene_resampling_exhaustion_is_bounded_and_explicit(scene, joint_scene, monkeypatch):
+    env, draws = joint_scene
+    monkeypatch.setattr(scene.module, "SCENE_LAYOUT_ATTEMPTS", 3)
+
+    def impossible(blocked):
+        raise scene.module._PlacementError("required target cannot fit")
+
+    env._place_objs = impossible
+    with pytest.raises(scene.module._PlacementError, match="required target cannot fit"):
+        env._place_scene()
+    assert draws == [1, 2] and env._layout_attempts == 3

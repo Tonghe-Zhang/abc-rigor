@@ -14,6 +14,7 @@ Pack modules are imported lazily (after the plugin's _use_pack("pick")).
 """
 from __future__ import annotations
 
+from copy import deepcopy
 import os
 import re
 
@@ -34,6 +35,11 @@ CLAYOUT = dict(tray=dict(x=(0.33, 0.95), y=(-0.45, 0.45), yaw=(-np.pi / 2, np.pi
                bowl=dict(x=(0.36, 0.85), y=(-0.47, 0.47), yaw=(-np.pi, np.pi), reach=0.56))
 OBJ_REGION = dict(x=(0.33, 1.11), y=(-0.51, 0.51), reach=0.56, base_clear=0.13, gap=0.03, tries=400, restarts=40)
 GOAL_Z_EXTRA = 0.06          # interior box height above the rim (things may stick out of a bowl / tray)
+SCENE_LAYOUT_ATTEMPTS = 16
+
+
+class _PlacementError(RuntimeError):
+    """The sampled layout cannot accommodate every required object."""
 
 
 def obj_class(name: str) -> str:
@@ -255,7 +261,8 @@ def classes():
             ds = [dict(key=str(50 + i), name=c["name"], cls=obj_class(c["name"]), body=b, pose=ps)
                   for i, (b, c, ps) in enumerate(self.pp_objects) if i >= len(self._tpool)]
             pr["pick_place"] = dict(dest=self.dest, receptacle=self.rec, n_targets=k, n_breads=nb, targets=tg,
-                                    distractors=ds, streams={f: s for f, s in STREAMS.items()})
+                                    distractors=ds, streams={f: s for f, s in STREAMS.items()},
+                                    layout_attempts=self._layout_attempts)
             pr["pick"] = None
 
         # ---------------------------------------------------------------- receptacle draws (before the build)
@@ -312,35 +319,53 @@ def classes():
             return BE3.BreadEnvV3._apply_friction(self)
 
         def _build(self, w, h):
+            placements, receptacle_pose = self._place_scene()
             spec = BT.BreadPlaceEnv._build(self, w, h)
             if self.nb == 0:
                 for nm in ("bread0", "tray"):
                     b = next((b for b in spec.worldbody.bodies if b.name == nm), None)
                     if b is not None:
                         spec.delete(b)
-            K = self._pick_blocked()
-            if self.nb > 0 and self.layout:
-                K.append((BE3._corners(BE3._rect("tray", 0), *self.layout["tray"]), 0.03))
-            if self.dest == "bag" and self.layout:
-                K.append((BE3._corners(BE3._rect("bag", 0), *self.layout["bag"]), 0.03))
-                self.rec["pose"] = [round(float(v), 4) for v in self.layout["bag"]]
-            else:
-                xyyaw = self._place_rec_shrink(K)
-                self.rec["pose"] = [round(float(v), 4) for v in xyyaw]
-                K.append((BE3._corners(self._rec_rect(), *xyyaw), 0.03))
-                (self._add_tray2 if self.rec["kind"] == "tray" else self._add_bowl)(spec, *xyyaw)
+            if receptacle_pose is not None:
+                (self._add_tray2 if self.rec["kind"] == "tray" else self._add_bowl)(spec, *receptacle_pose)
             self.pp_objects = []
-            for i, (c, xy, yaw) in enumerate(self._place_objs(K)):
+            for i, (c, xy, yaw) in enumerate(placements):
                 body = f"pp_o{i}"
                 self.pp_objects.append((body, c, self._add_obj(spec, c, body, body, xy, yaw)))
             return spec
+
+        def _place_scene(self):
+            """Draw a complete feasible layout before constructing its physics bodies."""
+            original_rec = deepcopy(self.rec)
+            for attempt in range(SCENE_LAYOUT_ATTEMPTS):
+                self._layout_attempts = attempt + 1
+                self.rec = deepcopy(original_rec)
+                K = self._pick_blocked()
+                if self.nb > 0 and self.layout:
+                    K.append((BE3._corners(BE3._rect("tray", 0), *self.layout["tray"]), 0.03))
+                try:
+                    receptacle_pose = None
+                    if self.dest == "bag" and self.layout:
+                        K.append((BE3._corners(BE3._rect("bag", 0), *self.layout["bag"]), 0.03))
+                        self.rec["pose"] = [round(float(v), 4) for v in self.layout["bag"]]
+                    else:
+                        receptacle_pose = self._place_rec_shrink(K)
+                        self.rec["pose"] = [round(float(v), 4) for v in receptacle_pose]
+                        K.append((BE3._corners(self._rec_rect(), *receptacle_pose), 0.03))
+                    return self._place_objs(K), receptacle_pose
+                except _PlacementError:
+                    if self.layout is None or attempt + 1 == SCENE_LAYOUT_ATTEMPTS:
+                        raise
+                    # Preserve targets and physical draws; advance only the scene-layout stream.
+                    self.layout = BE3.sample_layout(self._R["scene_layout"], BE3.LAYOUT_TONGS_L)
+            raise AssertionError("The bounded scene sampler must return or raise.")
 
         def _place_rec_shrink(self, K):
             """crowded tables: shrink the receptacle in 8 % steps (down to 0.6x of its draw) before giving up"""
             for i in range(7):
                 try:
                     return self._place_rec(K)
-                except RuntimeError:
+                except _PlacementError:
                     if i == 6:
                         raise
                 f = 0.92
@@ -372,7 +397,7 @@ def classes():
                 if any(BE3._overlap(Q, P, mg) for P, mg in K):
                     continue
                 return x, y, yaw
-            raise RuntimeError("pick_place: no feasible receptacle pose")
+            raise _PlacementError("pick_place: no feasible receptacle pose")
 
         @staticmethod
         def _object_footprint(c):
@@ -427,7 +452,7 @@ def classes():
                         self.n_dis = len(out) - len(self._tpool)
                     self._dpool = [c for c, _, _ in out[len(self._tpool):]]
                     return out
-            raise RuntimeError("pick_place: could not place the target objects")
+            raise _PlacementError("pick_place: could not place the target objects")
 
         # ---------------------------------------------------------------- receptacle builders (place pack, as is)
         def _add_tray2(self, spec, x, y, yaw):
