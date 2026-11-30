@@ -75,6 +75,7 @@ def env(request, monkeypatch):
         abc_tongs_tasks, "_strict_tongs_grasp", lambda evaluator, hold_steps: evaluator
     )
     env = TongsAbcEnv.__new__(TongsAbcEnv)
+    env.mode = "pp"
     env.task = _task(bounds)
     env.task_kwargs = {}
     env.fixed_prompt = "test gripper opening"
