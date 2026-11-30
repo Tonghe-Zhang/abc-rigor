@@ -28,7 +28,6 @@ from abc_sim.plugins import ExternalTask, register_task
 from abc_sim.task_eval.base import TaskEvalResult
 from abc_sim.task_specs import SimTaskSpec
 
-FINGER_OPEN = 0.0475          # policy gripper 1.0 -> 47.5 mm finger travel (deploy-anything convention)
 PACKS = {
     "bag": AssetPack(name="bread_tongs_bag", archive="bread_tongs_env/v2_20261123"),
     "place": AssetPack(name="bread_tongs_place", archive="bread_place_env/v2_20261126"),
@@ -578,6 +577,14 @@ class TongsAbcEnv:
         self.seed, self.cur_step = seed, 0
         m = self.model
         self._grip = np.array([i for i, n in enumerate(self.task.action_names) if n.endswith("gripper")])
+        grip_bounds = m.actuator_ctrlrange[self._grip]
+        if not (
+            np.array_equal(t.action_low[self._grip], grip_bounds[:, 0])
+            and np.array_equal(t.action_high[self._grip], grip_bounds[:, 1])
+        ):
+            raise ValueError("gripper action bounds do not match compiled actuator ranges")
+        self._grip_low = grip_bounds[:, 0].copy()
+        self._grip_span = grip_bounds[:, 1] - self._grip_low
         self._jq = np.asarray(self.task._jq)
         self._last_reward = float(np.asarray(self.task.last.reward).reshape(-1)[0])
         self.prompt = self.fixed_prompt or self._sample_prompt(np.random.default_rng([seed, 9311]))
@@ -705,7 +712,7 @@ class TongsAbcEnv:
         if a.shape[0] != self.model.nu:
             raise ValueError(f"action must have {self.model.nu} entries ({self.task.action_names})")
         a = a.copy()
-        a[self._grip] = a[self._grip] * FINGER_OPEN
+        a[self._grip] = self._grip_low + a[self._grip] * self._grip_span
         return np.clip(a, self.task.action_low, self.task.action_high)
 
     def apply_action(self, action, physics_steps: int = 1) -> None:
@@ -764,7 +771,7 @@ class TongsAbcEnv:
 
     def get_state(self) -> np.ndarray:
         q = self.data.qpos[self._jq].astype(np.float64).copy()
-        q[self._grip] = q[self._grip] / FINGER_OPEN
+        q[self._grip] = (q[self._grip] - self._grip_low) / self._grip_span
         return q
 
     def forget_arm_state(self) -> None:
