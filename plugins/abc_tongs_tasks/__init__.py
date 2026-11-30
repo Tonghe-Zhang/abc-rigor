@@ -211,11 +211,11 @@ def _wrong_pick_cls():
 
 
 def _strict_tongs_grasp(ev, hold_steps: int):
-    """Make the evaluator's tongs-grasp shaping (0.1 * w_grasp) require a STABLE PICKUP instead of the pack's
-    'both fingertips touched the handle once' (tongs_grasp_ever): the tongs held (both fingertips of an arm on the
-    handle, the pack's hold grace), touching no support / bread, hub >= tongs_lift_mm above its last rest height,
-    continuously for ``hold_steps`` physics steps -> latched ``tongs_grasp_stable``.  Instance-level wrap: the cached
-    pack code is not edited.  Failures / stages / the pack's own metrics are unchanged."""
+    """Gate tongs-grasp shaping (w_grasp) on a stable two-gripper pickup: both fingertip pads of each gripper
+    contact the same tong arm, with different arms assigned to the grippers (either assignment allowed).
+    The held tongs must touch no support / bread and the hub must stay strictly above its last rest height plus
+    tongs_lift_mm for ``hold_steps`` physics steps -> latched ``tongs_grasp_stable``.  Instance-level wrap: the cached
+    pack code, failures, stages, hold grace and native metrics are unchanged."""
     import bread_reward as BR
 
     if getattr(ev, "_strict_grasp", False):
@@ -229,11 +229,15 @@ def _strict_tongs_grasp(ev, hold_steps: int):
 
     def after_physics_step(m, d):
         step0(m, d)
-        touch = getattr(ev, "touch", {}) or {}
+        touch = ev.touch
+        grasp_halves = {arm: touch.get(tl, set()) & touch.get(tr, set()) & {BR.T_ARM_L, BR.T_ARM_R}
+                        for arm, (_, tl, tr) in BR.ROBOT.items()}
+        separate_halves = ((grasp_halves["left"] == {BR.T_ARM_L} and grasp_halves["right"] == {BR.T_ARM_R})
+                           or (grasp_halves["left"] == {BR.T_ARM_R} and grasp_halves["right"] == {BR.T_ARM_L}))
         tcont = set().union(*[touch.get(c, set()) for c in (BR.T_HUB, BR.T_ARM_L, BR.T_ARM_R, BR.T_HEAD_L, BR.T_HEAD_R)])
         tsup = bool(tcont & set(BR.SUPPORT)) or any(BR._bread(c) for c in tcont)
         up = float(d.xpos[ev.tongs_root][2]) > ev.tz_rest + ev.tlift
-        ev.stable_run = ev.stable_run + 1 if (ev.held and any(ev.grasp_now.values()) and not tsup and up) else 0
+        ev.stable_run = ev.stable_run + 1 if (ev.held and separate_halves and not tsup and up) else 0
         if ev.stable_run >= max(1, int(hold_steps)):
             ev.grasp_stable = True
 
@@ -272,11 +276,12 @@ def _install_station_hook(variant) -> None:
 
 
 def _install_fast_hook(fast) -> None:
-    """``fast``: wrap the pack's tongs builder (tongs_r3c4_variants.add) so the two silicone tet-flex heads become one
-    rigid mesh geom each (see fast.py).  Falsy = the calibrated flex heads (tongs_pick_place default is fast=True)."""
+    """Wrap the pack's tongs builder with the selected head physics and steel finish.
+    ``fast`` builds rigid heads; falsy keeps the calibrated flex heads.  tongs_pick_place defaults to fast=True."""
     import bread_reward as BR
     import tongs_r3c4_variants as TV
     from . import fast as F
+    from .steel import finish_steel_tongs
 
     core = BR._TongsCore
     if not hasattr(core._bind, "_abc_orig"):   # pack bug: _owners indexes fown[0] even when the model has no flex
@@ -291,13 +296,11 @@ def _install_fast_hook(fast) -> None:
         _bind._abc_orig = bind0
         core._bind = _bind
     orig = getattr(TV.add, "_abc_orig", TV.add)
-    if not fast:
-        TV.add = orig
-        return
-
     def add(spec, *a, **k):
         out = orig(spec, *a, **k)
-        F.rigidify_heads(spec)
+        if fast:
+            F.rigidify_heads(spec)
+        finish_steel_tongs(spec, out[0], rigid=bool(fast))
         return out
 
     add._abc_orig = orig
