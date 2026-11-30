@@ -61,6 +61,7 @@ def test_tongs_profile_follows_asset_draws_and_none_restores_native_behavior(plu
 
     monkeypatch.setitem(sys.modules, "bread_env_v3", SimpleNamespace(BreadEnvV3=BreadEnvV3))
     env = BreadEnvV3()
+    env.tongs_model = "legacy"
     env.model = mujoco.MjModel.from_xml_string(XML)
     original_geom_tail = env.model.geom_friction[:, 1:].copy()
     original_pair_tail = env.model.pair_friction[:, 2:].copy()
@@ -76,6 +77,104 @@ def test_tongs_profile_follows_asset_draws_and_none_restores_native_behavior(plu
     env._apply_friction()
     assert np.all(env.model.geom_friction[:, 0] == 3)
     np.testing.assert_array_equal(env.model.pair_friction[0], [4, 5, 0.6, 0.07, 0.08])
+
+
+def _fleet_env(monkeypatch):
+    class BreadEnvV3:
+        def _apply_friction(self):
+            pass
+
+    monkeypatch.setitem(sys.modules, "bread_env_v3", SimpleNamespace(BreadEnvV3=BreadEnvV3))
+    pads = [f"{arm}_tip_{side}_pad" for arm in ("left", "right") for side in ("left", "right")]
+    geoms = "".join(f'<geom name="{name}" type="sphere" size=".01"/>' for name in pads)
+    pairs = "".join(
+        f'<pair geom1="{name}" geom2="tongs_arm" condim="6" friction="1.3 1.3 .05 .0001 .0001"/>' for name in pads
+    )
+    env = BreadEnvV3()
+    env.model = mujoco.MjModel.from_xml_string(
+        "<mujoco><worldbody>"
+        + geoms
+        + '<geom name="tongs_arm" type="sphere" size=".01"/>'
+        + '<geom name="tongs_visual" type="sphere" size=".01" contype="0" conaffinity="0"/>'
+        + '<geom name="table" type="plane" size="1 1 .1"/></worldbody><contact>'
+        + pairs
+        + '<pair geom1="left_tip_left_pad" geom2="table" friction="2 2 .2 .03 .03"/>'
+        + "</contact></mujoco>"
+    )
+    env.pad_geoms = pads
+    env.tongs_model = "r3c4"
+    env.tongs_physics = "fleet"
+    env.tphys = {"contact_cal": {"gripper_pad_tongs_pair_mu": 1.2383}}
+    return env
+
+
+def test_tongs_fleet_draw_reaches_all_explicit_pairs_before_profile(plugins, monkeypatch):
+    tongs, _ = plugins
+    env = _fleet_env(monkeypatch)
+    baseline = env.model.pair_friction.copy()
+    tongs._install_physics_hook(None)
+    env._apply_friction()
+    ids = tongs._pad_tongs_pairs(env)
+    assert len(ids) == 4
+    np.testing.assert_allclose(env.model.pair_friction[ids, :2], 1.2383)
+    np.testing.assert_array_equal(env.model.pair_friction[:, 2:], baseline[:, 2:])
+    other = np.setdiff1d(np.arange(env.model.npair), ids)
+    np.testing.assert_array_equal(env.model.pair_friction[other], baseline[other])
+    # The second draw must replace the first; the global profile runs last.
+    env.tphys["contact_cal"]["gripper_pad_tongs_pair_mu"] = 1.45
+    tongs._install_physics_hook(PhysicsProfile("fixture", 1.2))
+    env._apply_friction()
+    np.testing.assert_allclose(env.model.pair_friction[ids, :2], 1.2)
+    np.testing.assert_array_equal(env.model.pair_friction[:, 2:], baseline[:, 2:])
+
+
+@pytest.mark.parametrize("mode", ["variant", "legacy"])
+def test_tongs_nonfleet_preserves_asset_contacts(plugins, monkeypatch, mode):
+    tongs, _ = plugins
+    env = _fleet_env(monkeypatch)
+    env.tongs_physics = "variant"
+    env.tphys = {}
+    if mode == "legacy":
+        env.tongs_model = "legacy"
+        env.tphys = None
+    before = env.model.pair_friction.copy()
+    tongs._install_physics_hook(None)
+    env._apply_friction()
+    np.testing.assert_array_equal(env.model.pair_friction, before)
+
+
+@pytest.mark.parametrize("problem", ["missing_draw", "invalid_draw", "missing_pad_pair"])
+def test_tongs_fleet_rejects_incomplete_calibration(plugins, monkeypatch, problem):
+    tongs, _ = plugins
+    env = _fleet_env(monkeypatch)
+    error = {"missing_draw": KeyError, "invalid_draw": ValueError, "missing_pad_pair": RuntimeError}[problem]
+    if problem == "missing_draw":
+        env.tphys = {}
+    elif problem == "invalid_draw":
+        env.tphys["contact_cal"]["gripper_pad_tongs_pair_mu"] = float("nan")
+    else:
+        env.model.pair_geom2[0] = env.model.geom("table").id
+    tongs._install_physics_hook(None)
+    with pytest.raises(error):
+        env._apply_friction()
+
+
+def test_tongs_metadata_reports_compiled_contacts(plugins, monkeypatch):
+    tongs, _ = plugins
+    env = _fleet_env(monkeypatch)
+    import abc_sim.plugins
+
+    monkeypatch.setattr(abc_sim.plugins, "robot_hardware_metadata", lambda *args: {})
+    wrapper = object.__new__(tongs.TongsAbcEnv)
+    wrapper.task = SimpleNamespace(env=env, model=env.model)
+    tongs._install_physics_hook(PhysicsProfile("fixture", 1.2))
+    env._apply_friction()
+    contacts = wrapper.hardware_metadata()["tongs_pad_contacts"]
+    assert contacts["pad_count"] == 4
+    assert contacts["pair_count"] == 4
+    assert contacts["housing_pair_count"] == contacts["receiver_pair_count"] == 0
+    assert contacts["condim"] == [6]
+    np.testing.assert_allclose(contacts["friction"], [[1.2, 1.2, 0.05, 0.0001, 0.0001]])
 
 
 @pytest.mark.parametrize("source_arena", [21 << 20, 256 << 20])

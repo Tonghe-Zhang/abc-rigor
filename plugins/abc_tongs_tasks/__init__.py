@@ -310,6 +310,25 @@ def _install_gripper_hook() -> None:
     BT.BreadTask._setup_gripper = setup_gripper
 
 
+def _pad_tongs_pairs(env) -> np.ndarray:
+    """Resolve the explicit collision pairs for every robot pad and tong collision surface."""
+    m = env.model
+    pads = {m.geom(name).id for name in env.pad_geoms}
+    tongs = {
+        i for i in range(m.ngeom)
+        if m.geom(i).name.startswith("tongs") and (m.geom_contype[i] or m.geom_conaffinity[i])
+    }
+    expected = {frozenset((pad, tong)) for pad in pads for tong in tongs}
+    ids = [
+        i for i in range(m.npair)
+        if frozenset((int(m.pair_geom1[i]), int(m.pair_geom2[i]))) in expected
+    ]
+    actual = {frozenset((int(m.pair_geom1[i]), int(m.pair_geom2[i]))) for i in ids}
+    if len(pads) != 4 or not tongs or actual != expected or len(ids) != len(expected):
+        raise RuntimeError("tong contacts require one explicit pair per collision surface and each of four pads")
+    return np.asarray(ids, dtype=int)
+
+
 def _install_physics_hook(physics_profile) -> None:
     """Apply the requested profile after asset friction draws and before head checks or settling."""
     import bread_env_v3 as BE3
@@ -318,6 +337,12 @@ def _install_physics_hook(physics_profile) -> None:
 
     def apply_friction(env):
         original(env)
+        if env.tongs_model == "r3c4" and env.tongs_physics == "fleet":
+            mu = float(env.tphys["contact_cal"]["gripper_pad_tongs_pair_mu"])
+            if not np.isfinite(mu) or mu <= 0:
+                raise ValueError("fleet gripper-pad sliding friction must be finite and positive")
+            pairs = _pad_tongs_pairs(env)
+            env.model.pair_friction[pairs, :2] = mu
         apply_physics_profile(env.model, physics_profile)
 
     apply_friction._abc_orig = original
@@ -553,7 +578,20 @@ class TongsAbcEnv:
         """Return realized tong-task robot hardware and actuator calibration."""
         from abc_sim.plugins import robot_hardware_metadata
 
-        return robot_hardware_metadata(self.model, self.physical_gripper)
+        metadata = robot_hardware_metadata(self.model, self.physical_gripper)
+        env = self.task.env
+        if env.tongs_model == "r3c4":
+            pairs = _pad_tongs_pairs(env)
+            metadata["tongs_pad_contacts"] = {
+                "pad_count": len(env.pad_geoms),
+                "pair_count": len(pairs),
+                "friction": np.unique(self.model.pair_friction[pairs], axis=0).tolist(),
+                "condim": np.unique(self.model.pair_dim[pairs]).tolist(),
+                "housing_pair_count": 0,
+                "receiver_pair_count": 0,
+                "roles": "Both hands use the pad calibration; housing and receiver draws are unapplied.",
+            }
+        return metadata
 
     # ---------------------------------------------------------------------------------------------- build
     def _prepare_hardware(self, kw: dict, seed: int) -> None:
