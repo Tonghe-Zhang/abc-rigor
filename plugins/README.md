@@ -27,6 +27,13 @@ per-episode 14841 / 74 / 30 N servo was removed: replaying the recorded 019cd8ca
 the delay. open_cap keeps its portable's solver options (Euler / elliptic /
 impratio 10).
 
+`tongs_pick_place` initializes its arms from `get_i2rt_sim_config()` and opens
+both grippers before the scene's settling steps. Replay resets preserve this
+prepared home pose. `plugins/e2e/tongs_open_reset.py` checks the arm pose,
+open grippers, delayed closing command, and replay reset with the published
+asset packs. `open_cap` also initializes at the standard ABC home pose with open
+grippers; `plugins/e2e/cap_home_reset.py` checks home, hold, and replay reset.
+
 ### Suggestion: use this real-data-fitted gripper for ALL abc-rigor tasks
 
 The stock abc-rigor linear gripper (one-model `YamGripperCfg`: kp 400 / kv 14, no force cap, no delay) has never
@@ -85,21 +92,24 @@ tongs is a failure (`distractor*_picked_wrong_object`, -0.5), and so is any robo
 task_kwargs `dest` ("bag" / "tray" / "bowl"; `preset` is an alias) and `n_targets` (1-3) pin the draw. `tongs_bread_bag` has been removed:
 it is the bag / bread case of this task.
 
-### Fast mode (`fast`, ON by default for `tongs_pick_place`): ~50x faster tongs physics, slightly weaker holds
+### Fast mode (`fast`, ON by default for `tongs_pick_place`)
 
-The calibrated tongs tip heads are silicone tet-flex bodies (441 vertices each), and the real2sim bag is a shell flex.
-Together they make one 2 ms physics step cost 34-53 ms on one CPU thread, against 0.1-0.3 ms for stock abc-rigor tasks.
+The pack's calibrated tongs tip heads are silicone tet-flex bodies (441 vertices each), and the real2sim bag is a
+shell flex. The historical measurements below motivated the fast-mode default: roughly 50x faster physics with
+weaker holds in the recorded replay. Those performance and replay measurements predate the reconstructed scalloped
+steel heads in `abc_tongs_tasks/steel.py`; they do not establish speed or replay fidelity for the current steel heads.
 `tongs_pick_place` therefore builds in fast mode by default:
-- `fast=True` (default): each flex head becomes one rigid mesh geom (`abc_tongs_tasks/fast.py` `rigidify_heads`).
-  The geom keeps the same surface, the same total mass (sum of the vertex bodies) and the same fitted contact
-  parameters. The flex bag becomes the pack's rigid box bag.
+- `fast=True` (default): silicone heads use one rigid mesh per head. Narrow steel heads use scalloped,
+  cupped visuals and 48 convex collision tiles per head (`abc_tongs_tasks/steel.py`). Head total mass and
+  copied contact parameters are retained. The flex bag becomes the pack's rigid box bag.
 - `fast="heads"`: rigid heads only; the flex bag is kept.
-- `fast=False`: the full calibrated flex heads and flex bag (the high-fidelity mode).
+- `fast=False`: the pack's calibrated flex heads and flex bag.
 - The same switch works from the env `ABC_TONGS_FAST` (`1` / `heads` / `0`), so deploy-anything, sky yamls and any
   CLI can change it without task_kwargs plumbing. Order: task_kwargs `fast`, then the env, then the default. The
   replay-layout mode (`replay_layout`, recorded-episode scenes) stays flex by default.
 
-Measured (CPU, 1 env, mujoco 4.0.1, `e2e/fast.py`):
+Historical measurements before the reconstructed scalloped steel heads (CPU, 1 env, mujoco 4.0.1, `e2e/fast.py`):
+stock abc-rigor tasks took 0.1-0.3 ms per physics step in this comparison.
 
 | config | ms per env step | build + reset | nv |
 |---|---|---|---|
@@ -107,7 +117,8 @@ Measured (CPU, 1 env, mujoco 4.0.1, `e2e/fast.py`):
 | `fast="heads"`, bag | 13-18 | 11-25 s | ~720 |
 | `fast=True` (default), bag / tray / bowl | 0.4-1.1 | 5-10 s | 54-78 |
 
-What you give up (replay of the real bread episode cd198, only the heads swapped): the tongs in-hand pose is
+Historical replay before the reconstructed scalloped steel heads (real bread episode cd198, only the heads
+swapped): the tongs in-hand pose is
 unchanged (tongs angle p50 57.0 vs 57.1 deg, roll within 0.6 deg). Both runs bag bread 3. Bread 4 hangs 15-25 mm lower
 in the rigid tongs (start grip force 2.3 vs 8.2 N), catches the bag rim and is not bagged: 0/2 runs rigid, 3/3 flex.
 Softer rigid-head contact (solref 0.01-0.04) didn't help, and grasps were lost at 0.02 and above, so the fitted
@@ -115,6 +126,8 @@ contact is kept. The rigid box bag also doesn't crumple or drag.
 
 **The default `fast=True` is meant for RL training and quick iteration; report final evaluation numbers with
 `fast=False` (or `ABC_TONGS_FAST=0`).**
+The current steel heads need fresh performance and replay measurements before assigning them the historical
+speedup or replay outcomes above.
 Video: `cd198_rigidheads_FAST1.mp4`.
 
 `e2e/policy_eval.py` runs a policy server against a task and writes `episodes.jsonl` and H.264 videos.

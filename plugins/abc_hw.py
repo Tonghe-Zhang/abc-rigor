@@ -316,6 +316,11 @@ def standardize(spec: mujoco.MjSpec, ref_path: str | None = None) -> mujoco.MjSp
     _graft(spec, bodies["gate_collision"], cam_ref, "top_bar_center")
     for s in SIDES:
         _graft(spec, bodies[f"{s}_link_6"], cam_ref, f"{s}_camera_d405")
+    # Controller-frame sites remain addressable but are hidden in ordinary camera/viewer renders.
+    debug_sites = {f"{side}_{frame}_site" for side in SIDES for frame in ("tcp", "grasp")}
+    for site in spec.sites:
+        if site.name in debug_sites:
+            site.group = 4
     return spec
 
 
