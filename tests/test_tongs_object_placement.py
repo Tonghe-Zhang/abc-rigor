@@ -288,6 +288,8 @@ def test_scene_resampling_does_not_swallow_unrelated_runtime_error(joint_scene):
 
 
 def test_scene_resampling_exhaustion_is_bounded_and_explicit(scene, joint_scene, monkeypatch):
+    from abc_sim import RandomizationSamplingError
+
     env, draws = joint_scene
     monkeypatch.setattr(scene.module, "SCENE_LAYOUT_ATTEMPTS", 3)
 
@@ -295,6 +297,7 @@ def test_scene_resampling_exhaustion_is_bounded_and_explicit(scene, joint_scene,
         raise scene.module._PlacementError("required target cannot fit")
 
     env._place_objs = impossible
-    with pytest.raises(scene.module._PlacementError, match="required target cannot fit"):
+    with pytest.raises(RandomizationSamplingError, match="after 3 scene layouts") as caught:
         env._place_scene()
+    assert isinstance(caught.value.__context__, scene.module._PlacementError)
     assert draws == [1, 2] and env._layout_attempts == 3

@@ -355,7 +355,11 @@ def classes():
                     return self._place_objs(K), receptacle_pose
                 except _PlacementError:
                     if self.layout is None or attempt + 1 == SCENE_LAYOUT_ATTEMPTS:
-                        raise
+                        from abc_sim import RandomizationSamplingError
+
+                        raise RandomizationSamplingError(
+                            f"pick_place: no feasible target placement after {attempt + 1} scene layouts"
+                        )
                     # Preserve targets and physical draws; advance only the scene-layout stream.
                     self.layout = BE3.sample_layout(self._R["scene_layout"], BE3.LAYOUT_TONGS_L)
             raise AssertionError("The bounded scene sampler must return or raise.")
