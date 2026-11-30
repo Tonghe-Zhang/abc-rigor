@@ -212,7 +212,8 @@ def _wrong_pick_cls():
 
 def _strict_tongs_grasp(ev, hold_steps: int):
     """Gate tongs-grasp shaping (w_grasp) on a stable two-gripper pickup: both fingertip pads of each gripper
-    contact the same tong arm, with different arms assigned to the grippers (either assignment allowed).
+    contact exactly one tong arm each, with the same arm assigned to both pads of a gripper and different arms
+    assigned to the grippers (either assignment allowed).
     The held tongs must touch no support / bread and the hub must stay strictly above its last rest height plus
     tongs_lift_mm for ``hold_steps`` physics steps -> latched ``tongs_grasp_stable``.  Instance-level wrap: the cached
     pack code, failures, stages, hold grace and native metrics are unchanged."""
@@ -230,10 +231,12 @@ def _strict_tongs_grasp(ev, hold_steps: int):
     def after_physics_step(m, d):
         step0(m, d)
         touch = ev.touch
-        grasp_halves = {arm: touch.get(tl, set()) & touch.get(tr, set()) & {BR.T_ARM_L, BR.T_ARM_R}
+        grasp_halves = {arm: tuple(touch.get(pad, set()) & {BR.T_ARM_L, BR.T_ARM_R} for pad in (tl, tr))
                         for arm, (_, tl, tr) in BR.ROBOT.items()}
-        separate_halves = ((grasp_halves["left"] == {BR.T_ARM_L} and grasp_halves["right"] == {BR.T_ARM_R})
-                           or (grasp_halves["left"] == {BR.T_ARM_R} and grasp_halves["right"] == {BR.T_ARM_L}))
+        separate_halves = ((grasp_halves["left"] == ({BR.T_ARM_L}, {BR.T_ARM_L})
+                            and grasp_halves["right"] == ({BR.T_ARM_R}, {BR.T_ARM_R}))
+                           or (grasp_halves["left"] == ({BR.T_ARM_R}, {BR.T_ARM_R})
+                               and grasp_halves["right"] == ({BR.T_ARM_L}, {BR.T_ARM_L})))
         tcont = set().union(*[touch.get(c, set()) for c in (BR.T_HUB, BR.T_ARM_L, BR.T_ARM_R, BR.T_HEAD_L, BR.T_HEAD_R)])
         tsup = bool(tcont & set(BR.SUPPORT)) or any(BR._bread(c) for c in tcont)
         up = float(d.xpos[ev.tongs_root][2]) > ev.tz_rest + ev.tlift
