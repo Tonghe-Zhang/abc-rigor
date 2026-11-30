@@ -663,6 +663,7 @@ class CapAbcEnv:
         d.qpos[:] = R["qpos0"]
         d.qvel[:] = 0
         d.ctrl[:] = np.asarray(R["ctrl"][0], float)
+        self._reset_robot_home()
         mujoco.mj_forward(m, d)
         self.layout_info = None
         self.fixture_info = None
@@ -705,6 +706,25 @@ class CapAbcEnv:
                 a=a, b=b, la=self.cs[targets[0]]["lid_word"], lb=self.cs[targets[1]]["lid_word"])
 
     # ---------------------------------------------------------------------------------------------- env surface
+    def _reset_robot_home(self) -> None:
+        from abc_sim.config import get_i2rt_sim_config
+
+        robots = get_i2rt_sim_config().robots
+        home = np.concatenate([robots[side].init_q for side in ("left", "right")])
+        target = home + self.joint_offset
+        target[self.grip_idx] *= self.grip_scale
+        target += self.act_bias
+        lo, hi = self.model.actuator_ctrlrange[self.act_ids].T
+        limited = self.model.actuator_ctrllimited[self.act_ids].astype(bool)
+        if not np.isfinite(target).all() or np.any(limited & ((target < lo) | (target > hi))):
+            raise ValueError("ABC home pose must lie within the cap actuator limits")
+        self.data.qpos[self.qadr] = target
+        joints = self.model.actuator_trnid[self.act_ids, 0]
+        self.data.qvel[self.model.jnt_dofadr[joints]] = 0
+        self.data.ctrl[self.act_ids] = target
+        self._gdelay.reset()
+        self._home_action = home
+
     def reset(self, seed: int | None = None, options: dict | None = None, randomize: bool = True):
         seed = abc_hw.next_seed(self, seed, randomize)
         self._build(seed)
@@ -780,10 +800,8 @@ class CapAbcEnv:
         return q
 
     def hold_action(self) -> np.ndarray:
-        """Dataset-unit action reproducing the reset ctrl (a do-nothing policy)."""
-        c = np.asarray(self.scene["R"]["ctrl"][0], float)[self.act_ids] - self.act_bias
-        c[self.grip_idx] /= self.grip_scale
-        return c - self.joint_offset
+        """Dataset-unit action holding the standard ABC home pose."""
+        return self._home_action.copy()
 
     def forget_arm_state(self) -> None:
         pass
