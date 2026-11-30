@@ -31,7 +31,8 @@ impratio 10).
 both grippers before the scene's settling steps. Replay resets preserve this
 prepared home pose. `plugins/e2e/tongs_open_reset.py` checks the arm pose,
 open grippers, delayed closing command, and replay reset with the published
-asset packs. `open_cap` retains its recorded initial pose.
+asset packs. `open_cap` also initializes at the standard ABC home pose with open
+grippers; `plugins/e2e/cap_home_reset.py` checks home, hold, and replay reset.
 
 ### Suggestion: use this real-data-fitted gripper for ALL abc-rigor tasks
 
@@ -96,9 +97,9 @@ it is the bag / bread case of this task.
 The calibrated tongs tip heads are silicone tet-flex bodies (441 vertices each), and the real2sim bag is a shell flex.
 Together they make one 2 ms physics step cost 34-53 ms on one CPU thread, against 0.1-0.3 ms for stock abc-rigor tasks.
 `tongs_pick_place` therefore builds in fast mode by default:
-- `fast=True` (default): each flex head becomes one rigid mesh geom (`abc_tongs_tasks/fast.py` `rigidify_heads`).
-  The geom keeps the same surface, the same total mass (sum of the vertex bodies) and the same fitted contact
-  parameters. The flex bag becomes the pack's rigid box bag.
+- `fast=True` (default): silicone heads use one rigid mesh per head. Narrow steel heads use scalloped,
+  cupped visuals and 48 convex collision tiles per head (`abc_tongs_tasks/steel.py`). Head total mass and
+  copied contact parameters are retained. The flex bag becomes the pack's rigid box bag.
 - `fast="heads"`: rigid heads only; the flex bag is kept.
 - `fast=False`: the full calibrated flex heads and flex bag (the high-fidelity mode).
 - The same switch works from the env `ABC_TONGS_FAST` (`1` / `heads` / `0`), so deploy-anything, sky yamls and any
