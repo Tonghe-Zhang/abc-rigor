@@ -452,6 +452,7 @@ _TASK_SPECS: tuple[SimTaskSpec, ...] = (
                 tuple(f"mug_{i}" for i in range(19) if i not in (1, 7, 10)),
             ),
         ),
+        reset_constraints=(("mug_count", 3),),
         aliases=(
             "sim_hang_mug_on_mug_rack",
             "sim_hang_the_mug_on_the_mug_rack",
