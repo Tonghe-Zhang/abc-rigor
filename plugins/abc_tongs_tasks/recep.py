@@ -106,8 +106,6 @@ _CACHE: dict = {}
 
 def classes():
     """(TongPickPlaceEnv, TongPPEval, TongPickPlaceTask) bound to the currently imported pack modules."""
-    from . import FINGER_OPEN
-
     import bread_env_v3 as BE3
     import bread_env_v4 as BE4
     import bread_reward as BR
@@ -436,7 +434,8 @@ def classes():
             }
             for side, robot in robots.items():
                 name = f"{side}_gripper"
-                home[name] = robot.init_q[6] * FINGER_OPEN
+                low, high = m.actuator(name).ctrlrange
+                home[name] = low + robot.init_q[6] * (high - low)
             target = np.array([home[name] for name in self.action_names])
             if not np.isfinite(target).all() or np.any(target < self.action_low) or np.any(target > self.action_high):
                 raise ValueError("ABC home pose must lie within the tongs actuator limits")
