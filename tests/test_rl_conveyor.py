@@ -547,6 +547,9 @@ def test_seeded_sampler_covers_both_variants_categories_counts_and_orders():
             "abc_sim.randomization.tasks.rl_conveyor._conveyor_pick_spawn_z",
             return_value=0.84,
         ),
+        mock.patch(
+            "abc_sim.randomization.tasks.rl_conveyor._object_scale", return_value=1.0
+        ),
         mock.patch.object(randomizer, "_reload"),
     ):
         for seed in range(128):
@@ -616,6 +619,9 @@ def test_sampled_state_is_applied_at_recorded_precision():
             "abc_sim.randomization.tasks.rl_conveyor._conveyor_pick_spawn_z",
             return_value=0.84123456,
         ),
+        mock.patch(
+            "abc_sim.randomization.tasks.rl_conveyor._object_scale", return_value=1.0
+        ),
         mock.patch.object(randomizer, "_reload"),
     ):
         state = randomizer.randomize(f.model, f.data, seed=0)
@@ -624,4 +630,5 @@ def test_sampled_state_is_applied_at_recorded_precision():
         np.testing.assert_array_equal(
             f.data.joint(joint).qpos, [*pose["pos"], *pose["quat"]]
         )
-        assert pose["pos"][2] != round(pose["pos"][2], 4)
+        assert pose["pos"][0] != round(pose["pos"][0], 4)
+        assert pose["pos"][2] == pytest.approx(0.015 + 0.02 + 0.0005)
