@@ -94,6 +94,17 @@ class SweepStagedRewardTest(unittest.TestCase):
         self.state(**{f"trash_{index}_jnt": scrap, "brush": brushing(scrap)})
         return self.settle(brush=[-1, 0, 0.5])
 
+    def robot_pickup(self, index=1):
+        scrap = np.array([0.5, 0, 0.3])
+        return self.state(
+            ticks=3,
+            **{
+                f"trash_{index}_jnt": scrap,
+                "left_link_left_finger": scrap - [0, 0, R + 0.005 - 0.0001],
+                "brush": [-1, 0, 0.5],
+            },
+        )
+
     def assert_reward(self, result, reward):
         self.assertAlmostEqual(result.scalar_reward(), reward, places=6)
 
@@ -163,6 +174,114 @@ class SweepStagedRewardTest(unittest.TestCase):
 
     def test_direct_bin_insertion_without_pan_transport_earns_nothing(self):
         self.assert_reward(self.settle(trash_1_jnt=BIN_POINT), 0)
+
+    def test_direct_robot_deposit_terminates_and_retains_prior_reward(self):
+        self.assert_reward(self.capture(), 0.25)
+        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT + [0.025, 0, 0]), 0.5)
+        carried = self.robot_pickup(2)
+        self.assert_reward(carried, 0.5)
+        self.assertFalse(carried.metrics.get("task_terminated", [False])[0])
+        terminal = self.state(trash_2_jnt=BIN_POINT - [0.025, 0, 0], left_link_left_finger=[-1, -0.5, 0.5])
+        self.assertTrue(terminal.metrics.get("task_terminated", [False])[0])
+        self.assertTrue(terminal.metrics["ever_failed"][0])
+        self.assertFalse(terminal.scalar_success())
+        self.assert_reward(terminal, 0.5)
+        self.assertEqual(terminal.metrics["bin_milestone_mask"].tolist(), [[True, False, False, False]])
+        info = terminal.to_info(squeeze=True)
+        self.assertIs(info["task_terminated"], True)
+        self.assertIs(info["success"], False)
+        self.assertEqual(info["reward"], 0.5)
+        self.assertEqual(info["terminal_reason"], "direct_robot_bin_deposit")
+        self.assertEqual(info["direct_robot_bin_mask"], [False, True, False, False])
+        self.assertEqual(info["trash_in_bin_mask"], [True, True, False, False])
+        self.assertEqual(info["num_scraps_in_bin"], 2)
+        # Later contacts, verifier reads, and caller mutations cannot alter the terminal reward.
+        terminal.reward[:] = -1
+        terminal.metrics["task_terminated"][:] = False
+        self.settle(trash_1_jnt=BIN_POINT + [0.025, 0, 0])
+        for _ in range(3):
+            self.assertEqual(
+                self.evaluator.evaluate_model_data(self.model, self.data).to_info(squeeze=True),
+                info,
+            )
+
+    def test_hand_pickup_after_pan_capture_cannot_earn_bin_credit(self):
+        self.assert_reward(self.capture(), 0.25)
+        self.robot_pickup()
+        result = self.state(trash_1_jnt=BIN_POINT, left_link_left_finger=[-1, -0.5, 0.5])
+        self.assertTrue(result.metrics["task_terminated"][0])
+        self.assert_reward(result, 0.25)
+        self.assertFalse(result.scalar_success())
+
+    def test_robot_pickup_brief_pan_brushing_cannot_wash_transport_history(self):
+        self.robot_pickup()
+        self.state(
+            trash_1_jnt=on_pan(),
+            left_link_left_finger=[-1, -0.5, 0.5],
+            brush=brushing(on_pan()),
+        )
+        result = self.state(trash_1_jnt=BIN_POINT, brush=[-1, 0, 0.5])
+        self.assertTrue(result.metrics["task_terminated"][0])
+        self.assert_reward(result, 0)
+
+    def test_robot_pickup_allows_a_fresh_sustained_brush_pan_capture(self):
+        self.robot_pickup()
+        self.state(
+            trash_1_jnt=[0.1, 0, R - 0.0001],
+            left_link_left_finger=[-1, -0.5, 0.5],
+        )
+        self.assert_reward(self.capture(), 0.25)
+        result = self.settle(trash_1_jnt=BIN_POINT)
+        self.assert_reward(result, 0.5)
+        self.assertFalse(result.metrics["task_terminated"][0])
+
+    def test_incidental_supported_hand_touch_does_not_latch_robot_transport(self):
+        for point in ([0.1, 0, R - 0.0001], on_pan()):
+            with self.subTest(point=point):
+                self.setUp()
+                touched = self.state(
+                    trash_1_jnt=point,
+                    left_link_left_finger=np.asarray(point) + [0, 0, R + 0.005 - 0.0001],
+                )
+                self.assertFalse(touched.metrics["robot_transport_mask"].any())
+                self.assertFalse(touched.metrics["task_terminated"][0])
+                self.state(
+                    trash_1_jnt=[0.1, 0, R - 0.0001],
+                    left_link_left_finger=[-1, -0.5, 0.5],
+                )
+                self.capture()
+                result = self.settle(trash_1_jnt=BIN_POINT)
+                self.assert_reward(result, 0.5)
+                self.assertFalse(result.metrics["task_terminated"][0])
+
+    def test_pickup_and_unsupported_bin_hover_do_not_terminate(self):
+        picked = self.robot_pickup()
+        self.assertTrue(picked.metrics["robot_transport_mask"][0, 0])
+        self.assertFalse(picked.metrics["task_terminated"][0])
+        result = self.state(
+            trash_1_jnt=BIN_POINT + [0, 0, 0.06],
+            left_link_left_finger=[-1, -0.5, 0.5],
+        )
+        self.assertFalse(result.metrics["task_terminated"][0])
+        self.assert_reward(result, 0)
+
+    def test_inactive_scrap_direct_deposit_does_not_terminate(self):
+        self.robot_pickup(4)
+        result = self.state(trash_4_jnt=BIN_POINT, left_link_left_finger=[-1, -0.5, 0.5])
+        self.assertFalse(result.metrics["task_terminated"][0])
+        self.assert_reward(result, 0)
+
+    def test_reset_clears_direct_deposit_terminal_history(self):
+        self.robot_pickup()
+        result = self.state(trash_1_jnt=BIN_POINT, left_link_left_finger=[-1, -0.5, 0.5])
+        self.assertTrue(result.metrics["task_terminated"][0])
+        self.evaluator.reset()
+        self.evaluator.set_active_trash_joints(["trash_1_jnt", "trash_2_jnt"])
+        self.evaluator.after_reset(self.model, self.data)
+        result = self.evaluator.evaluate_model_data(self.model, self.data)
+        self.assertFalse(result.metrics["task_terminated"][0])
+        self.assertFalse(result.metrics["robot_transport_mask"].any())
+        self.assert_reward(result, 0)
 
     def test_supported_bin_pile_counts_both_scraps(self):
         self.capture(1, -0.025)

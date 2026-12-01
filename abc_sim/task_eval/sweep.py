@@ -58,8 +58,9 @@ class SweepAwayEvaluator:
     Pan capture requires a sustained brush arrival on the usable pan floor.
     Bin transfer requires retained tool-transport provenance and a settled,
     supported interior deposit. Hand manipulation invalidates current transport
-    provenance; it never erases earned milestones. Qpos-only geometric scoring
-    is available explicitly with ``staged_reward=False``.
+    provenance; it never erases earned milestones. A direct robot-supported pickup
+    followed by a bin deposit ends the episode at its previously earned reward.
+    Qpos-only geometric scoring is available explicitly with ``staged_reward=False``.
     """
 
     pan_settling_seconds = 0.1
@@ -138,6 +139,9 @@ class SweepAwayEvaluator:
         self._pan_dwell = np.zeros(shape)
         self._bin_dwell = np.zeros(shape)
         self._settled_in_bin = np.zeros(shape, dtype=bool)
+        self._robot_transport = np.zeros(shape, dtype=bool)
+        self._direct_robot_bin = np.zeros(shape, dtype=bool)
+        self._task_terminated = False
         self._data = None
         self._previous_time = None
         self._result = None
@@ -277,11 +281,14 @@ class SweepAwayEvaluator:
     def _observe_model_data(self, data: mujoco.MjData, elapsed: float | None = None) -> None:
         if not np.isfinite(data.qpos).all() or not np.isfinite(data.qvel).all():
             raise ValueError("Sweep poses and velocities must be finite.")
+        if self._task_terminated:
+            return
         elapsed = self.model.opt.timestep if elapsed is None else elapsed
         count = len(self.trash_names)
         scraps: list[set[int]] = [set() for _ in range(count)]
         pan_inside, pan_stable, bin_inside, bin_stable = self._placement(data)
         pan_load, bin_load = np.zeros(count), np.zeros(count)
+        robot_load = np.zeros(count)
         bin_external_load = np.zeros(count)
         supported_by = [[] for _ in range(count)]
         penetration = np.zeros(count)
@@ -306,6 +313,8 @@ class SweepAwayEvaluator:
                 penetration[index] = max(penetration[index], -float(contact.dist))
                 world_force = sign * (force[:3] @ contact.frame.reshape(3, 3))
                 upward = float(world_force @ self._up)
+                if other in self._robot_geom_ids:
+                    robot_load[index] += max(0.0, upward)
                 if other in self._pan_floor:
                     rotation = data.xmat[self._pan_body].reshape(3, 3)
                     local_contact = (contact.pos - data.xpos[self._pan_body]) @ rotation
@@ -320,7 +329,9 @@ class SweepAwayEvaluator:
                 elif other not in self._trash_owner and other not in self._bin_geoms:
                     bin_external_load[index] += max(0.0, upward) + np.linalg.norm(world_force - upward * self._up)
         gripper = np.array([bool(t & self._gripper_geom_ids) for t in scraps])
-        self._carried[0] |= gripper & np.array([not bool(t & self._support_geom_ids) for t in scraps])
+        unsupported = np.array([not bool(t & self._support_geom_ids) for t in scraps])
+        self._carried[0] |= gripper & unsupported
+        self._robot_transport[0] |= unsupported & (robot_load >= self.minimum_weight_fraction * self._weights)
         robot = np.array([bool(t & self._robot_geom_ids) for t in scraps])
         blocked, brushed_now = self._track_actors(scraps, robot)
         valid_contact = ~blocked & (penetration <= self.max_penetration_m)
@@ -347,12 +358,29 @@ class SweepAwayEvaluator:
                     & valid_bin_contact[index]
                     & (bin_force >= self.minimum_weight_fraction * self._weights[index])
                 )
+        direct_deposit = bin_supported & self._robot_transport[0] & self._active_trash_mask[0]
+        if self.staged_reward and direct_deposit.any():
+            self._task_terminated = True
+            self._direct_robot_bin[0] = direct_deposit
+            earned_reward = self._result.reward.copy()
+            self._result = self._score(np.asarray(data.qpos, dtype=np.float32)[None, :])
+            self._result.reward[:] = earned_reward
+            self._result.success[:] = False
+            self._result.metrics.update(
+                task_terminated=np.ones(self._nworld, dtype=bool),
+                ever_failed=np.ones(self._nworld, dtype=bool),
+                terminal_reason="direct_robot_bin_deposit",
+                direct_robot_bin_mask=self._direct_robot_bin.copy(),
+                robot_transport_mask=self._robot_transport.copy(),
+            )
+            return
         arrived = pan_supported & ~self._pan_occupied[0]
         self._arrival_valid[0, arrived] = self._last_actor[0, arrived] == _BRUSH
         self._arrival_valid[0] &= pan_supported & ~blocked
         pan_eligible = pan_supported & pan_stable & self._arrival_valid[0]
         self._pan_dwell[0] = np.where(pan_eligible, self._pan_dwell[0] + elapsed, 0.0)
         captured = pan_eligible & (self._pan_dwell[0] >= self.pan_settling_seconds)
+        self._robot_transport[0, captured] = False
         self._pan_earned[0] |= captured
         self._brushed[0] |= captured
         other_support = np.array(
@@ -608,6 +636,10 @@ class SweepAwayEvaluator:
                 [name for name, carried in zip(self.trash_names, world) if bool(carried)] for world in carried_mask
             ],
             "ever_failed": np.zeros(self._nworld, dtype=bool),
+            "task_terminated": np.full(self._nworld, self._task_terminated, dtype=bool),
+            "terminal_reason": None,
+            "direct_robot_bin_mask": self._direct_robot_bin.copy(),
+            "robot_transport_mask": self._robot_transport.copy(),
             "staged_reward": staged,
             "pan_milestone_mask": (self._pan_earned & self._active_trash_mask).copy(),
             "bin_milestone_mask": (self._bin_earned & self._active_trash_mask).copy(),
