@@ -75,6 +75,7 @@ def env(request, monkeypatch):
         abc_tongs_tasks, "_strict_tongs_grasp", lambda evaluator, hold_steps: evaluator
     )
     env = TongsAbcEnv.__new__(TongsAbcEnv)
+    env.mode = "pp"
     env.task = _task(bounds)
     env.task_kwargs = {}
     env.fixed_prompt = "test gripper opening"
@@ -159,6 +160,9 @@ def native_task(env, monkeypatch):
             return SimpleNamespace(reward=np.array([0.0]))
 
     class BreadTask:
+        def _setup_gripper(self, model):
+            pass
+
         def _obs(self):
             return self.data.qpos[self._jq].copy()
 
@@ -172,6 +176,7 @@ def native_task(env, monkeypatch):
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.setattr(recep, "_CACHE", {})
+    monkeypatch.setattr(recep, "_evaluator_class", lambda module: Evaluator)
     env_cls, _, task_cls = recep.classes()
 
     def init_scene(self, **kwargs):

@@ -25,7 +25,7 @@ XML = f"""
 <mujoco><worldbody>
   <geom name="table_plane" type="plane" size="1 1 .1"/>
   <body name="ball_tray" pos="0 0 {REST_Z}"><freejoint name="ball_tray_joint"/>
-    <geom type="box" size=".15 .15 .01" mass="1"/>
+    <geom name="ball_tray_floor_collision" type="box" size=".15 .15 .01" mass="1"/>
     <geom name="ball_tray_left_handle_collision" type="box" size=".03 .01 .01" pos="0 {HANDLE_Y} .02"/>
     <geom name="ball_tray_right_handle_collision" type="box" size=".03 .01 .01" pos="0 -{HANDLE_Y} .02"/>
     <site name="ball_tray_center_site"/></body>
@@ -54,14 +54,22 @@ class BallTrayWindowTest(unittest.TestCase):
         self.evaluator.configure_from_randomization(
             self.model, SimpleNamespace(seed=0, metadata={"hold_duration_s": 7.0})
         )
-        self.sample(0, REST_Z)
+        self.sample(0, REST_Z, reset=True)
 
     def put(self, joint, xyz):
         address = int(self.model.jnt_qposadr[self.model.joint(joint).id])
         self.data.qpos[address : address + 3] = xyz
 
     def sample(
-        self, t, z, *, held=True, ball_inside=True, touch_ball=False, ball_height=0.019
+        self,
+        t,
+        z,
+        *,
+        held=True,
+        ball_inside=True,
+        touch_ball=False,
+        ball_height=0.019,
+        reset=False,
     ):
         self.put("ball_tray_joint", [0, 0, z])
         ball = [0 if ball_inside else 1, 0, z + ball_height]
@@ -74,6 +82,10 @@ class BallTrayWindowTest(unittest.TestCase):
             self.put("left_finger_joint", [0, 0, z + 0.029])
         self.data.time = t
         mujoco.mj_forward(self.model, self.data)
+        if reset:
+            self.evaluator.after_reset(self.model, self.data)
+        else:
+            self.evaluator.after_physics_step(self.model, self.data)
         return self.evaluator.evaluate_model_data(self.model, self.data)
 
     def hold(self, start, end, step=0.5):
@@ -360,6 +372,7 @@ class BallTrayWindowTest(unittest.TestCase):
         self.model.geom_size[geom, 1] = 0.18
         self.put("left_finger_joint", [0, 0, UP_Z + 0.02])
         mujoco.mj_forward(self.model, self.data)
+        self.evaluator.after_physics_step(self.model, self.data)
         result = self.evaluator.evaluate_model_data(self.model, self.data)
         self.assertFalse(result.metrics["both_handles_gripped"][0])
 
@@ -371,11 +384,81 @@ class BallTrayWindowTest(unittest.TestCase):
         self.assertFalse(result.metrics["ball_tray_contact"][0])
         self.assertEqual(result.reward[0], 0)
 
+    def test_micrometre_floor_gaps_preserve_the_requested_hold(self):
+        # A small gap can remove the contact entry after position refresh.
+        for gap in (0.1e-6, 1e-6, 9e-6):
+            with self.subTest(gap=gap):
+                self.use_evaluator()
+                first = self.sample(1, UP_Z, ball_height=0.02 + gap)
+                self.assertFalse(first.metrics["ball_tray_contact"][0])
+                done = self.sample(11, UP_Z, ball_height=0.02 + gap)
+                self.assertTrue(done.metrics["hold_complete"][0])
+                self.assertAlmostEqual(done.reward[0], 0.9)
+
+    def test_flight_above_floor_breaks_hold_without_erasing_credit(self):
+        self.hold(1, 6)
+        for gap in (11e-6, 0.001, 0.02):
+            with self.subTest(gap=gap):
+                result = self.sample(7, UP_Z, ball_height=0.02 + gap)
+                self.assertFalse(result.metrics["valid_hold"][0])
+                self.assertEqual(result.metrics["continuous_hold_s"][0], 0)
+                self.assertAlmostEqual(result.reward[0], 0.5)
+
+    def test_floor_gap_uses_rotated_scaled_collision_geometry(self):
+        floor = self.model.geom("ball_tray_floor_collision").id
+        ball = int(self.model.body("ball_tray_ball").geomadr[0])
+        self.model.geom_size[floor] *= 1.2
+        self.model.geom_size[ball, 0] *= 0.8
+        self.sample(1, UP_Z)
+        address = int(self.model.joint("ball_tray_joint").qposadr[0])
+        self.data.qpos[address + 3 : address + 7] = [np.cos(0.15), np.sin(0.15), 0, 0]
+        mujoco.mj_forward(self.model, self.data)
+        rotation = self.data.geom_xmat[floor].reshape(3, 3).copy()
+        center = self.data.geom_xpos[floor].copy()
+        height = self.model.geom_size[floor, 2] + self.model.geom_size[ball, 0]
+        for gap, expected in ((5e-6, True), (20e-6, False)):
+            self.put("ball_tray_ball_joint", center + rotation @ [0, 0, height + gap])
+            mujoco.mj_forward(self.model, self.data)
+            self.evaluator.after_physics_step(self.model, self.data)
+            result = self.evaluator.evaluate_model_data(self.model, self.data)
+            self.assertAlmostEqual(
+                result.metrics["ball_floor_gap_m"][0], gap, places=12
+            )
+            self.assertEqual(result.metrics["ball_tray_supported"][0], expected)
+
+    def test_robot_ball_contact_invalidates_near_floor_hold(self):
+        result = self.sample(1, UP_Z, ball_height=0.020005, touch_ball=True)
+        self.assertTrue(result.metrics["ball_tray_supported"][0])
+        self.assertTrue(result.metrics["ball_robot_contact"][0])
+        self.assertFalse(result.metrics["valid_hold"][0])
+        self.assertEqual(result.scalar_reward(), 0)
+
+    def test_reads_require_an_observed_reset_and_do_not_cross_data_instances(self):
+        self.evaluator.reset()
+        with self.assertRaisesRegex(RuntimeError, "Observe"):
+            self.evaluator.evaluate_model_data(self.model, self.data)
+        self.evaluator.after_reset(self.model, self.data)
+        with self.assertRaisesRegex(RuntimeError, "Observe"):
+            self.evaluator.evaluate_model_data(self.model, mujoco.MjData(self.model))
+
+    def test_reward_reads_do_not_advance_hold_or_perturbation_state(self):
+        self.hold(1, 6)
+        self.evaluator.after_reset(self.model, self.data)
+        observed = self.evaluator.evaluate_model_data(self.model, self.data)
+        # Reading a reward must not manufacture an unobserved interval.
+        self.data.time = 15
+        for _ in range(3):
+            self.assertIs(
+                self.evaluator.evaluate_model_data(self.model, self.data), observed
+            )
+        self.assertAlmostEqual(observed.reward[0], 0.5)
+
     def test_actual_physics_contacts_support_ball_on_table(self):
         self.sample(0, REST_Z, held=False)
         self.data.qvel[:] = 0
         for _ in range(100):
             mujoco.mj_step(self.model, self.data)
+            self.evaluator.after_physics_step(self.model, self.data)
         result = self.evaluator.evaluate_model_data(self.model, self.data)
         self.assertTrue(result.metrics["ball_tray_contact"][0])
         self.assertTrue(result.metrics["tray_table_contact"][0])
@@ -416,7 +499,7 @@ class BallTrayWindowTest(unittest.TestCase):
             model=model, spec=get_task_spec("ball_tray_balancing")
         )
         mujoco.mj_forward(model, data)
-        evaluator.evaluate_model_data(model, data)
+        evaluator.after_reset(model, data)
         data.mocap_pos[int(model.body("ball_tray").mocapid[0])] = [0, 0, UP_Z]
         address = int(model.jnt_qposadr[model.joint("ball_tray_ball_joint").id])
         data.qpos[address : address + 3] = [0, 0, UP_Z + 0.02]
@@ -432,6 +515,7 @@ class BallTrayWindowTest(unittest.TestCase):
         )
         for tick in range(5508):
             mujoco.mj_step(model, data)
+            evaluator.after_physics_step(model, data)
             if (tick + 1) % 17 == 0:
                 result = evaluator.evaluate_model_data(model, data)
                 for key in sample_counts:
