@@ -48,6 +48,7 @@ class DrawerRewardsTest(unittest.TestCase):
         self.data = mujoco.MjData(self.model)
         self.metadata = {
             "target_count": 2,
+            "stack_count": 2,
             "active_drawers": [f"d{i}" for i in range(6)],
             "drawer_joints": [f"drawer{i}" for i in range(6)],
             "target_sequence": [
@@ -122,16 +123,17 @@ class DrawerRewardsTest(unittest.TestCase):
         self.assertAlmostEqual(self.open(0).reward[0], 0.05)
         self.data.qpos[self.model.joint("drawer0").qposadr[0]] = 0
         self.score()
-        self.assertAlmostEqual(self.open(0).reward[0], 0.05)
-        self.assertAlmostEqual(self.open(4).reward[0], 0.10)
+        self.assertAlmostEqual(self.open(0).reward[0], 0.0)
+        self.assertAlmostEqual(self.open(4).reward[0], 0.05)
         result = self.open(5)
-        self.assertAlmostEqual(result.reward[0], 0.10)
+        self.assertAlmostEqual(result.reward[0], 0.05)
+        self.assertEqual(result.metrics["revoked_drawer_credit_count"][0], 1)
         self.assertEqual(result.metrics["opened_drawer_count"][0], 3)
         self.assertAlmostEqual(
-            self.deposit("drawer_search_target_joint").reward[0], 0.475
+            self.deposit("drawer_search_target_joint").reward[0], 0.425
         )
         # The second target's drawer was already opened without credit.
-        self.assertAlmostEqual(self.open(1).reward[0], 0.475)
+        self.assertAlmostEqual(self.open(1).reward[0], 0.425)
         result = self.deposit("second_joint")
         self.assertEqual(result.reward[0], 1)
         self.assertTrue(result.success[0])
@@ -394,7 +396,7 @@ class DrawerRewardsTest(unittest.TestCase):
             default_counts.add(len(default["target_sequence"]))
             self.assertEqual(len(explicit["target_sequence"]), 2)
         self.assertEqual(default_counts, {2, 3, 4})
-        self.assertEqual(self.spec.reset_request_options(), {"target_count": 2})
+        self.assertEqual(self.spec.reset_request_options(), {"target_count": 2, "stack_count": 2})
         self.assertIsNone(get_task_spec("multi_drawer_search").reset_request_options())
         native = get_task_spec("multi_drawer_search")
         self.assertIs(get_task_spec(native.prompt), native)

@@ -402,10 +402,10 @@ _TASK_SPECS: tuple[SimTaskSpec, ...] = (
         name="multi_drawer_search_2_shaped",
         env_task="multi_drawer_search",
         prompt="find two target objects in the drawers and place them in the bin one at a time",
-        description="Training variant with two ordered targets and episode-unique drawer-opening "
-        "credit; the caller controls the horizon.",
+        description="Two centered cabinets with three drawers each and two ordered targets. "
+        "Unnecessary reopening revokes that drawer's exploration credit; the caller controls the horizon.",
         evaluator_name="multi_drawer_search_shaped_v2",
-        reset_constraints=(("target_count", 2),),
+        reset_constraints=(("target_count", 2), ("stack_count", 2)),
     ),
     SimTaskSpec(
         name="rl_put_markers_in_drawer",
