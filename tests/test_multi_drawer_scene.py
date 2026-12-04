@@ -5,6 +5,7 @@ import gc
 import json
 import unittest
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from unittest import mock
 
 import mujoco
@@ -15,7 +16,7 @@ from abc_sim.config import RobotSystemConfig
 from abc_sim.env import MuJoCoYAMEnv
 from abc_sim.randomization.core import RandomizationState
 from abc_sim.randomization.tasks import multi_drawer_search as drawer
-from abc_sim.task_specs import SimTaskSpec
+from abc_sim.task_specs import SimTaskSpec, get_task_spec
 
 
 def misplaced_goal(xml):
@@ -65,7 +66,9 @@ def _env(task="multi_drawer_search_2_shaped"):
     ):
         env = MuJoCoYAMEnv(RobotSystemConfig(), render_cameras=False)
     env.get_init_q = lambda: np.zeros(0)
-    env.set_task(task)
+    # This geometry-only fixture has no material or handle collision assets.
+    spec = get_task_spec(task) if isinstance(task, str) else task
+    env.set_task(replace(spec, reset_request=()))
     randomizer = drawer.MultiDrawerSearchRandomizer()
     randomizer.bind_env(env)
     env._task_randomizer = randomizer

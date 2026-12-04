@@ -9,8 +9,14 @@ import mujoco
 import numpy as np
 
 from abc_sim.multi_drawer_episode import DrawerEpisode
+from abc_sim.physics import PhysicsProfile
 from abc_sim.task_eval.multi_drawer import DrawerProgressSource, resolve_drawer_goal
 
+from ..assets.drawer_properties import (
+    apply_properties,
+    bind_properties,
+    validate_model_properties,
+)
 from ..assets.inhand import _inhand_parse_model_xml
 from ..assets.paths import _MODELS_DIR
 from ..assets.xml_common import _find_xml_body_parent
@@ -837,6 +843,7 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
             ):
                 raise ValueError(f"Drawer object {body!r} requires its own free joint.")
         self._validate_goal(model)
+        bind_properties(model, _MULTI_DRAWER_SEARCH_DRAWER_JOINTS)
 
     def _validate_goal(self, model: Any) -> None:
         """Require the goal bin's free joint and attached region in either layout."""
@@ -1140,6 +1147,9 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
             ],
             "objects": objects,
         }
+        if reset_request.drawer_properties is not None:
+            property_seed = int(rng.integers(0, 2**32)) if seed is None else int(seed)
+            metadata["drawer_properties"] = reset_request.drawer_properties.sample(property_seed)
         state = RandomizationState(
             seed=seed or 0,
             object_states=object_states,
@@ -1152,6 +1162,7 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
     ) -> tuple[dict[int, dict[str, list[float]]], set[str]]:
         """Validate the complete recorded layout without changing simulator state."""
         self._validate_full_scene(model)
+        validate_model_properties(model, state.metadata.get("drawer_properties"))
         if state.scale_states:
             raise ValueError("Drawer scene replay does not support object scale overrides.")
         episode = DrawerEpisode.from_metadata(state.metadata)
@@ -1218,6 +1229,16 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
         self, model: Any, data: Any, state: RandomizationState
     ) -> RandomizationState:
         poses, active = self._scene_parameters(model, state)
+        if self._env_ref is not None:
+            profile = self._env_ref.physics_profile
+        else:
+            recorded_profile = state.metadata.get("physics_profile")
+            profile = (
+                None
+                if recorded_profile is None
+                else PhysicsProfile.from_dict(recorded_profile)
+            )
+        apply_properties(model, state.metadata.get("drawer_properties"), profile)
         _multi_drawer_search_apply_stack_poses(model, poses)
         for body in _MULTI_DRAWER_SEARCH_OBJECT_BODIES:
             _multi_drawer_search_set_object_collision_enabled(model, body, body in active)
