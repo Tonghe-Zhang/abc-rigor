@@ -372,15 +372,20 @@ class LegoBlocksResetRequest(SortingResetRequest):
 
 @dataclass(frozen=True)
 class MultiDrawerSearchResetRequest:
-    """Optional exact target count for the drawer search sequence."""
+    """Optional exact target and cabinet counts for the drawer search sequence."""
 
     target_count: int | None = None
+    stack_count: int | None = None
 
     def __post_init__(self) -> None:
         if self.target_count is not None and (
             type(self.target_count) is not int or not 1 <= self.target_count <= 4
         ):
             raise ValueError("target_count must be an integer between 1 and 4.")
+        if self.stack_count is not None and (
+            type(self.stack_count) is not int or not 1 <= self.stack_count <= 3
+        ):
+            raise ValueError("stack_count must be an integer between 1 and 3.")
 
     @classmethod
     def from_value(cls, value: Any | None) -> MultiDrawerSearchResetRequest:

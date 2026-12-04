@@ -106,11 +106,11 @@ class DrawerSceneTest(unittest.TestCase):
         )
 
     def test_serialized_cross_episode_and_fresh_replay(self):
-        for task in ("multi_drawer_search", "multi_drawer_search_2_shaped"):
+        for task, seed in (("multi_drawer_search", 6), ("multi_drawer_search_2_shaped", 3)):
             with self.subTest(task=task):
                 env = _env(task)
                 _, info = env.reset(
-                    seed=6, options={"randomization": {"target_count": 2}}
+                    seed=seed, options={"randomization": {"target_count": 2}}
                 )
                 saved = RandomizationState.from_dict(
                     json.loads(json.dumps(info["randomization"].to_dict()))
@@ -142,11 +142,11 @@ class DrawerSceneTest(unittest.TestCase):
                 self.assertEqual(saved.to_dict(), original_record)
 
     def test_retained_reset_restores_parked_default_targets_and_history(self):
-        for task in ("multi_drawer_search", "multi_drawer_search_2_shaped"):
+        for task, seed in (("multi_drawer_search", 6), ("multi_drawer_search_2_shaped", 3)):
             with self.subTest(task=task):
                 env = _env(task)
                 _, info = env.reset(
-                    seed=6, options={"randomization": {"target_count": 2}}
+                    seed=seed, options={"randomization": {"target_count": 2}}
                 )
                 record = copy.deepcopy(info["randomization"].to_dict())
                 initial = _physical(env)
