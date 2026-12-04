@@ -18,6 +18,7 @@ from .tasks.drawer import DrawerRandomizer
 from .tasks.mugs import MugFlipRandomizer, MugTreeRandomizer
 from .tasks.marker import MarkerRandomizer
 from .tasks.multi_drawer_search import MultiDrawerSearchRandomizer
+from .tasks.shell_game import ShellGameRandomizer
 from .tasks.pack_and_pour_fruit import PackAndPourFruitRandomizer
 from .tasks.pack_suitcase import PackSuitcaseRandomizer
 from .tasks.pour import PourRandomizer
@@ -53,6 +54,7 @@ TASK_RANDOMIZERS: dict[str, SceneRandomizer] = {
     "ball_tray_balancing": BallTrayBalancingRandomizer(),
     "grab_clutter":  GrabClutterRandomizer(),
     "multi_drawer_search": MultiDrawerSearchRandomizer(),
+    "shell_game": ShellGameRandomizer(),
     "nuts_bolts_sorting": NutsBoltsSortingRandomizer(),
     "lego_blocks_sorting": LegoBlocksSortingRandomizer(),
     # "empty": no free-jointed objects to randomize
