@@ -5,6 +5,7 @@ import gc
 import json
 import unittest
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from unittest import mock
 
 import mujoco
@@ -15,7 +16,7 @@ from abc_sim.config import RobotSystemConfig
 from abc_sim.env import MuJoCoYAMEnv
 from abc_sim.randomization.core import RandomizationState
 from abc_sim.randomization.tasks import multi_drawer_search as drawer
-from abc_sim.task_specs import SimTaskSpec
+from abc_sim.task_specs import SimTaskSpec, get_task_spec
 
 
 def misplaced_goal(xml):
@@ -65,7 +66,9 @@ def _env(task="multi_drawer_search_2_shaped"):
     ):
         env = MuJoCoYAMEnv(RobotSystemConfig(), render_cameras=False)
     env.get_init_q = lambda: np.zeros(0)
-    env.set_task(task)
+    # This geometry-only fixture has no material or handle collision assets.
+    spec = get_task_spec(task) if isinstance(task, str) else task
+    env.set_task(replace(spec, reset_request=()))
     randomizer = drawer.MultiDrawerSearchRandomizer()
     randomizer.bind_env(env)
     env._task_randomizer = randomizer
@@ -106,11 +109,11 @@ class DrawerSceneTest(unittest.TestCase):
         )
 
     def test_serialized_cross_episode_and_fresh_replay(self):
-        for task in ("multi_drawer_search", "multi_drawer_search_2_shaped"):
+        for task, seed in (("multi_drawer_search", 6), ("multi_drawer_search_2_shaped", 3)):
             with self.subTest(task=task):
                 env = _env(task)
                 _, info = env.reset(
-                    seed=6, options={"randomization": {"target_count": 2}}
+                    seed=seed, options={"randomization": {"target_count": 2}}
                 )
                 saved = RandomizationState.from_dict(
                     json.loads(json.dumps(info["randomization"].to_dict()))
@@ -142,11 +145,11 @@ class DrawerSceneTest(unittest.TestCase):
                 self.assertEqual(saved.to_dict(), original_record)
 
     def test_retained_reset_restores_parked_default_targets_and_history(self):
-        for task in ("multi_drawer_search", "multi_drawer_search_2_shaped"):
+        for task, seed in (("multi_drawer_search", 6), ("multi_drawer_search_2_shaped", 3)):
             with self.subTest(task=task):
                 env = _env(task)
                 _, info = env.reset(
-                    seed=6, options={"randomization": {"target_count": 2}}
+                    seed=seed, options={"randomization": {"target_count": 2}}
                 )
                 record = copy.deepcopy(info["randomization"].to_dict())
                 initial = _physical(env)

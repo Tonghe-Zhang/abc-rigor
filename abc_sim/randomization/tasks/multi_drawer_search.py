@@ -9,8 +9,14 @@ import mujoco
 import numpy as np
 
 from abc_sim.multi_drawer_episode import DrawerEpisode
+from abc_sim.physics import PhysicsProfile
 from abc_sim.task_eval.multi_drawer import DrawerProgressSource, resolve_drawer_goal
 
+from ..assets.drawer_properties import (
+    apply_properties,
+    bind_properties,
+    validate_model_properties,
+)
 from ..assets.inhand import _inhand_parse_model_xml
 from ..assets.paths import _MODELS_DIR
 from ..assets.xml_common import _find_xml_body_parent
@@ -586,11 +592,17 @@ def _multi_drawer_search_full_scene_selections() -> list[dict[str, Any]]:
 def _multi_drawer_search_sample_stack_poses(
     active_stack_ids: list[int],
     rng: np.random.Generator,
+    *,
+    centered_pair: bool = False,
 ) -> dict[int, dict[str, list[float]]]:
     slot_indices = list(range(len(_MULTI_DRAWER_SEARCH_STACK_SLOT_CENTERS)))
     rng.shuffle(slot_indices)
+    if centered_pair:
+        if len(active_stack_ids) != 2:
+            raise ValueError("A centered pair requires exactly two cabinets.")
+        half_spacing = float(rng.uniform(0.205, 0.215))
     stack_poses: dict[int, dict[str, list[float]]] = {}
-    for stack_id, slot_index in zip(active_stack_ids, slot_indices):
+    for index, (stack_id, slot_index) in enumerate(zip(active_stack_ids, slot_indices)):
         _slot_x, slot_y = _MULTI_DRAWER_SEARCH_STACK_SLOT_CENTERS[slot_index]
         yaw_delta = float(
             rng.uniform(
@@ -603,6 +615,10 @@ def _multi_drawer_search_sample_stack_poses(
             np.asarray(_MULTI_DRAWER_SEARCH_STACK_POSES[int(stack_id)]["quat"], dtype=np.float64),
         )
         quat = quat / np.linalg.norm(quat)
+        if centered_pair:
+            slot_y = (-1 if index == 0 else 1) * half_spacing
+            inward_angle = np.deg2rad(float(rng.uniform(8.0, 12.0)))
+            quat = _quat_from_yaw(-np.pi / 2 + np.sign(slot_y) * inward_angle)
         stack_rotation = _multi_drawer_search_rotation_from_quat(quat)
         back_edge_offset_x = max(
             float((stack_rotation @ corner)[0])
@@ -614,6 +630,8 @@ def _multi_drawer_search_sample_stack_poses(
                 - _MULTI_DRAWER_SEARCH_BACK_WALL_CLEARANCE_M
                 - back_edge_offset_x,
                 slot_y
+                if centered_pair
+                else slot_y
                 + float(
                     rng.uniform(
                         -_MULTI_DRAWER_SEARCH_STACK_Y_JITTER_M,
@@ -825,6 +843,7 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
             ):
                 raise ValueError(f"Drawer object {body!r} requires its own free joint.")
         self._validate_goal(model)
+        bind_properties(model, _MULTI_DRAWER_SEARCH_DRAWER_JOINTS)
 
     def _validate_goal(self, model: Any) -> None:
         """Require the goal bin's free joint and attached region in either layout."""
@@ -842,10 +861,16 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
             self._env_ref._step_evaluator.validate_model(model)
 
     def _sample_selections(
-        self, rng: np.random.Generator, *, target_count: int | None = None
+        self,
+        rng: np.random.Generator,
+        *,
+        target_count: int | None = None,
+        stack_count: int | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        centered_pair = stack_count == 2
         count_min, count_max = _MULTI_DRAWER_SEARCH_STACK_COUNT_RANGE
-        stack_count = int(rng.integers(count_min, count_max + 1))
+        if stack_count is None:
+            stack_count = int(rng.integers(count_min, count_max + 1))
         sampled_stack_ids = {
             int(stack_id)
             for stack_id in rng.choice(
@@ -863,7 +888,9 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
             for stack_id in active_stack_ids
             for level in _MULTI_DRAWER_SEARCH_DRAWER_LEVELS
         ]
-        stack_poses = _multi_drawer_search_sample_stack_poses(active_stack_ids, rng)
+        stack_poses = _multi_drawer_search_sample_stack_poses(
+            active_stack_ids, rng, centered_pair=centered_pair
+        )
         drawer_slots = [
             (stack_id, level, _multi_drawer_search_drawer_name(stack_id, level), slot)
             for stack_id in active_stack_ids
@@ -1000,7 +1027,7 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
             data = self._env_ref.data
         rng = np.random.default_rng(seed)
         selections, target = self._sample_selections(
-            rng, target_count=reset_request.target_count
+            rng, target_count=reset_request.target_count, stack_count=reset_request.stack_count
         )
         goal_bin_side = "left" if int(rng.integers(0, 2)) == 0 else "right"
         goal_bin_pose = {
@@ -1120,6 +1147,9 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
             ],
             "objects": objects,
         }
+        if reset_request.drawer_properties is not None:
+            property_seed = int(rng.integers(0, 2**32)) if seed is None else int(seed)
+            metadata["drawer_properties"] = reset_request.drawer_properties.sample(property_seed)
         state = RandomizationState(
             seed=seed or 0,
             object_states=object_states,
@@ -1132,6 +1162,7 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
     ) -> tuple[dict[int, dict[str, list[float]]], set[str]]:
         """Validate the complete recorded layout without changing simulator state."""
         self._validate_full_scene(model)
+        validate_model_properties(model, state.metadata.get("drawer_properties"))
         if state.scale_states:
             raise ValueError("Drawer scene replay does not support object scale overrides.")
         episode = DrawerEpisode.from_metadata(state.metadata)
@@ -1144,7 +1175,8 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
         poses = {int(key): value for key, value in raw_poses.items()}
         stack_ids = state.metadata["active_stack_ids"]
         if (
-            any(type(key) is not int for key in stack_ids)
+            state.metadata["stack_count"] != len(stack_ids)
+            or any(type(key) is not int for key in stack_ids)
             or len(set(stack_ids)) != len(stack_ids)
             or len(poses) != len(raw_poses)
             or set(poses) != set(stack_ids)
@@ -1197,6 +1229,16 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
         self, model: Any, data: Any, state: RandomizationState
     ) -> RandomizationState:
         poses, active = self._scene_parameters(model, state)
+        if self._env_ref is not None:
+            profile = self._env_ref.physics_profile
+        else:
+            recorded_profile = state.metadata.get("physics_profile")
+            profile = (
+                None
+                if recorded_profile is None
+                else PhysicsProfile.from_dict(recorded_profile)
+            )
+        apply_properties(model, state.metadata.get("drawer_properties"), profile)
         _multi_drawer_search_apply_stack_poses(model, poses)
         for body in _MULTI_DRAWER_SEARCH_OBJECT_BODIES:
             _multi_drawer_search_set_object_collision_enabled(model, body, body in active)

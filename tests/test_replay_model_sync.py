@@ -66,6 +66,23 @@ def _runtime(model, nworld):
 
 
 class TextureSyncTest(unittest.TestCase):
+    def test_material_finish_changes_reach_persistent_worlds(self):
+        model = mujoco.MjModel.from_xml_string(_SCENE)
+        runtime = _runtime(model, 2)
+        for specular, shininess in ((0.8, 0.8), (0.05, 0.05), (0.12, 0.18)):
+            model.mat_specular[:] = specular
+            model.mat_shininess[:] = shininess
+            runtime.sync_model_from_mujoco()
+            np.testing.assert_allclose(runtime.m_warp.mat_specular.values, specular)
+            np.testing.assert_allclose(runtime.m_warp.mat_shininess.values, shininess)
+        per_world = {
+            "mat_specular": np.array([[0.8], [0.05]]),
+            "mat_shininess": np.array([[0.8], [0.05]]),
+        }
+        runtime.sync_model_from_mujoco(per_world)
+        for name, expected in per_world.items():
+            np.testing.assert_allclose(getattr(runtime.m_warp, name).values, expected)
+
     def test_persistent_world_updates_texture_and_restores_untextured_material(self):
         model = mujoco.MjModel.from_xml_string(_SCENE)
         runtime = _runtime(model, 1)

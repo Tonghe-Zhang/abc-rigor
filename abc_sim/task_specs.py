@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, is_dataclass
@@ -105,7 +106,7 @@ class SimTaskSpec:
     def reset_request_options(self) -> dict[str, object] | None:
         """Return task defaults, including fixed randomization constraints."""
 
-        return {**dict(self.reset_request), **dict(self.reset_constraints)} or None
+        return copy.deepcopy({**dict(self.reset_request), **dict(self.reset_constraints)}) or None
 
     def resolve_reset_request(self, request: Any | None) -> Any:
         """Resolve caller options and reject changes to the task's fixed condition."""
@@ -116,10 +117,11 @@ class SimTaskSpec:
         elif isinstance(request, Mapping):
             supplied = dict(request)
         elif is_dataclass(request) and not isinstance(request, type):
-            supplied = asdict(request)
+            # Optional dataclass fields use None for unspecified caller values.
+            supplied = {key: value for key, value in asdict(request).items() if value is not None}
         else:
             raise TypeError("Constrained task reset options must be a mapping or dataclass.")
-        resolved = {**dict(self.reset_request), **supplied}
+        resolved = {**copy.deepcopy(dict(self.reset_request)), **supplied}
         for key, required in self.reset_constraints:
             value = resolved.get(key)
             if value is not None and (type(value) is not type(required) or value != required):
@@ -402,10 +404,20 @@ _TASK_SPECS: tuple[SimTaskSpec, ...] = (
         name="multi_drawer_search_2_shaped",
         env_task="multi_drawer_search",
         prompt="find two target objects in the drawers and place them in the bin one at a time",
-        description="Training variant with two ordered targets and episode-unique drawer-opening "
-        "credit; the caller controls the horizon.",
+        description="Two centered cabinets with three drawers each and two ordered targets. "
+        "Unnecessary reopening revokes that drawer's exploration credit; the caller controls the horizon.",
         evaluator_name="multi_drawer_search_shaped_v2",
-        reset_constraints=(("target_count", 2),),
+        reset_request=(
+            (
+                "drawer_properties",
+                {
+                    "drawer_material": "random",
+                    "handle_material": "random",
+                    "slide_profile": "medium",
+                },
+            ),
+        ),
+        reset_constraints=(("target_count", 2), ("stack_count", 2)),
     ),
     SimTaskSpec(
         name="rl_put_markers_in_drawer",

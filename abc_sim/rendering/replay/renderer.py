@@ -16,6 +16,8 @@ PER_EPISODE_MODEL_FIELD_DTYPES = {
     "body_quat": np.float32,
     "mat_rgba": np.float32,
     "mat_texid": np.int32,
+    "mat_specular": np.float32,
+    "mat_shininess": np.float32,
 }
 PER_EPISODE_MODEL_FIELDS = tuple(PER_EPISODE_MODEL_FIELD_DTYPES)
 
