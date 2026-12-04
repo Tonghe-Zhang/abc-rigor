@@ -342,6 +342,16 @@ _TASK_SPECS: tuple[SimTaskSpec, ...] = (
         ),
     ),
     SimTaskSpec(
+        name="shell_game",
+        env_task="shell_game",
+        prompt="watch the shell game, then lift the cup that hides the cube",
+        max_chunks=60,
+        description="Watch a scripted shuffle of 3-5 identical cups (2-8 swaps), then lift the cup "
+        "that hides the cube without lifting or toppling any other cup.",
+        evaluator_name="shell_game",
+        aliases=("shell game", "cup shuffle", "sim_shell_game"),
+    ),
+    SimTaskSpec(
         name="inhand_transfer_item_to_other_side",
         env_task="inhand_transfer",
         prompt="inhand transfer the item to other side",
