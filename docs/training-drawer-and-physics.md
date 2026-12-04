@@ -1,14 +1,15 @@
 # Drawer training and explicit physics conditions
 
 `multi_drawer_search_2_shaped` is a separate training task. It samples exactly two
-ordered targets from the native drawer-search object/layout distribution. Native
-`multi_drawer_search` still samples 2–4 targets. Neither task changes the
+ordered targets in exactly two centered cabinets, with three drawers per cabinet
+and an inward yaw of 8–12 degrees. Native `multi_drawer_search` still samples
+2–4 targets in 1–3 cabinets. Neither task changes the
 environment horizon: training callers can select a 120-second simulation budget
 with their own rollout controller. With the default 0.002-second physics tick and
 17 ticks per action, a caller can use `max_episode_steps=3529` (119.986 seconds).
 This cap is an experiment setting, not a task success condition.
 
-The training task's two-target count is a fixed constraint. Empty caller
+The training task's two-target and two-cabinet counts are fixed constraints. Empty caller
 randomization options retain it; an explicit incompatible count is rejected
 before reset mutates the environment. Native task options remain configurable.
 Saved replay metadata must identify the same fixed count and is validated before
@@ -59,14 +60,21 @@ The training task returns `0.75 * B + drawer_bonus` until completion, then exact
 earned across the episode. An opening is eligible only if the current target's
 source drawer had not been opened **before** that observation. Thus opening the
 target's own drawer can earn credit, and later unrelated openings cannot.
-Every opened drawer is remembered, including ineligible ones. Credit is retained
-when the target changes; seeing a later target's drawer early prevents future
-exploration credit for that target. Simultaneous openings use the pre-observation
-history and target; all eligible first openings count toward the same cap.
+Every opened drawer is remembered, including ineligible ones. Closing and
+reopening a credited drawer permanently revokes its `0.05` credit when that
+drawer is not the current target's source. A needed reopening for the current
+target keeps its credit. Revocation does not refill the four-credit lifetime
+budget, and a drawer cannot earn its credit again. The first-retrieval reward
+floor also subtracts revoked credit. Seeing a later target's drawer early
+prevents future exploration credit for that target. Simultaneous openings use
+the pre-observation history and target; all eligible first openings count
+toward the same cap.
 
 The opening threshold is half the drawer's slide-joint range: the native scene
 allows 0–0.216 m of outward travel, giving a 0.108 m threshold. Tiny motions do not
-count. This is an opening proxy, not a visibility test. Finding an object alone
+count. Closing requires reaching one-quarter travel or less (0.054 m), so
+jitter around the opening threshold cannot trigger revocation. This is an
+opening proxy, not a visibility test. Finding an object alone
 does not count as retrieving it: the existing three-dimensional goal-bin
 containment condition still controls completion.
 
@@ -114,7 +122,9 @@ the current score; `step_chunk` returns the last action's score. Neither method
 aggregates an episode return. An episodic RL caller can assign the final observed
 score once, or explicitly track and assign the maximum observed score. These are
 different objectives because current-target proximity can decrease. The
-environment does not select either convention for the caller.
+environment does not select either convention for the caller. To preserve the
+unnecessary-reopening penalty, use the final observed score: a maximum-score
+aggregator would retain exploration credit that was subsequently revoked.
 
 Summed discounted scores need separate timing and terminal treatment. With
 `terminate_on_success=True`, waiting at a score of `0.575` for one action before
@@ -182,7 +192,81 @@ both grippers and sets their opening controls; preserved-pose reset/replay keeps
 all four finger positions and leaves reset controls cleared. Ongoing conveyor
 roller and object controls are unchanged.
 
-## Friction profile
+## Drawer materials and slide resistance
+
+New `multi_drawer_search_2_shaped` episodes independently sample drawer and
+handle materials, using **medium slide resistance on every drawer**. A single
+material pair is sampled per episode and shared by both cabinets. Native
+`multi_drawer_search` retains its original material and slide settings unless
+explicitly configured. Diagnostic callers can override these sampling defaults:
+
+```python
+env.reset(
+    seed=6,
+    options={"randomization": {"drawer_properties": {
+        "drawer_material": "plastic",
+        "handle_material": "rubber",
+        "slide_profile": "medium",
+    }}},
+)
+```
+
+Each selector also accepts `"native"` or `"random"`. Passing
+`"drawer_properties": None` selects all native properties. Properties use a
+separate seeded stream, preserving object, goal, and cabinet layout choices for
+the same explicit seed. Unspecified optional fields in typed reset requests
+retain the task defaults; an explicit mapping with `None` opts out.
+
+| Drawer material | Assembly mass | Sliding contact coefficient |
+| --- | ---: | ---: |
+| Wood | 0.380 kg | 0.8 |
+| Plastic | 0.266 kg | 0.6 |
+| Painted metal | 0.570 kg | 0.5 |
+
+These are illustrative presets, not measured material properties. Mass and
+diagonal inertia scale together at the existing center of mass. Geometry and
+thickness are unchanged. The cabinet and drawer finish changes together through
+their shared material.
+
+Handle choices are wood (contact coefficient 0.8), metal (0.5), and rubber
+(1.2). They change appearance and rigid contact grip; rubber has no elastic
+deformation, and handle mass is not modeled separately. Surface priorities
+3 (cabinet/drawer) and 4 (handle) make these coefficients effective against the
+standard robot's priority-2 fingers. The global physics profile is reapplied
+after each swap, so its contact-friction cap still applies. Persistent Warp
+camera runtimes synchronize specular and shininess fields alongside colors and
+texture assignments when the episode changes.
+
+| Slide preset | Dry friction | Damping | Resistance at 0.10 m/s |
+| --- | ---: | ---: | ---: |
+| Native | 0.15 N | 3.5 N·s/m | 0.50 N |
+| Light | 0.25 N | 2.0 N·s/m | 0.45 N |
+| **Medium (training default)** | **0.50 N** | **3.5 N·s/m** | **0.85 N** |
+| Firm | 1.00 N | 5.0 N·s/m | 1.50 N |
+
+For steady sliding away from joint limits, the rail-only resistance is
+`frictionloss + damping * abs(speed)`. Inertia and contact forces are additional.
+The model represents a small, light drawer on an ideal prismatic rail with
+0.216 m travel. It omits latch release, soft-close, rail play, load-dependent
+binding, and distinct static/kinetic friction. Match real hardware using
+measured breakaway and steady pulling forces at several speeds and loads;
+the presets alone do not establish physical calibration.
+
+The resolved names and complete parameter values are stored under the
+versioned `drawer_properties` randomization metadata. Keep that metadata with
+the source XML, which does not contain runtime array changes. Recorded replay
+and retained reset restore those exact values. Unsupported or edited records
+are rejected before physics changes. A historical recording without these
+properties restores native materials and slide parameters, including after a
+material-varied episode on the same model.
+
+`scripts/preview_drawer_properties.py --output-dir <new-directory>` renders
+three example pairs using software EGL and records compiled masses, inertia,
+and slide parameters. Configure `MUJOCO_GL=egl`, `PYOPENGL_PLATFORM=egl`,
+`EGL_PLATFORM=surfaceless`, `LIBGL_ALWAYS_SOFTWARE=1`, and
+`MESA_LOADER_DRIVER_OVERRIDE=llvmpipe`. The script rejects a GPU renderer.
+
+## Contact-friction profile
 
 Physics changes are independent of task selection:
 
@@ -196,7 +280,8 @@ env = abc_sim.make_env(
 )
 ```
 
-Without `physics_profile`, models retain their original coefficients.
+Without `physics_profile`, no global coefficient cap is applied. Drawer
+property selections still apply independently.
 `round2_low_friction_v1` caps sliding friction
 at **1.5**, preserving already-lower values and all torsional/rolling values.
 It covers geoms, flexes, explicit contact pairs in both tangent directions, and

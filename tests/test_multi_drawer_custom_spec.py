@@ -3,6 +3,7 @@
 import copy
 import gc
 import json
+from dataclasses import replace
 from pathlib import Path
 import tempfile
 import unittest
@@ -16,7 +17,7 @@ import abc_sim
 from abc_sim.randomization.core import RandomizationState
 from abc_sim.randomization.tasks.multi_drawer_search import MultiDrawerSearchRandomizer
 from abc_sim.task_eval import registry as evaluator_registry
-from abc_sim.task_specs import SimTaskSpec
+from abc_sim.task_specs import SimTaskSpec, get_task_spec
 from tests.test_multi_drawer_scene import _model
 from tests.test_spelling_goals import blocks_xml
 
@@ -42,6 +43,9 @@ class DrawerCustomSpecTest(unittest.TestCase):
         cls.xml = drawer_xml()
 
     def make_env(self, task, enabled, **kwargs):
+        # This fixture tests episode contracts without material assets.
+        if isinstance(task, str):
+            task = replace(get_task_spec(task), reset_request=())
         env = abc_sim.make_env(
             task,
             scene_xml_string=self.xml,

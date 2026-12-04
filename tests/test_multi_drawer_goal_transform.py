@@ -2,6 +2,7 @@
 
 import copy
 import json
+from dataclasses import replace
 import unittest
 from unittest import mock
 import xml.etree.ElementTree as ET
@@ -13,7 +14,7 @@ import abc_sim
 from abc_sim.randomization.core import RandomizationState
 from abc_sim.randomization.tasks.multi_drawer_search import MultiDrawerSearchRandomizer
 from abc_sim.task_eval.multi_drawer import MultiDrawerSearchTargetInBinEvaluator
-from abc_sim.task_specs import SimTaskSpec
+from abc_sim.task_specs import SimTaskSpec, get_task_spec
 from tests.test_multi_drawer_custom_spec import drawer_xml
 from tests.test_multi_drawer_scene import misplaced_goal
 
@@ -42,6 +43,9 @@ class DrawerGoalTransformTest(unittest.TestCase):
         cls.rotated_xml = ET.tostring(root, encoding="unicode")
 
     def make_env(self, task, xml):
+        # This fixture tests goal transforms without material assets.
+        if isinstance(task, str):
+            task = replace(get_task_spec(task), reset_request=())
         env = abc_sim.make_env(
             task,
             scene_xml_string=xml,

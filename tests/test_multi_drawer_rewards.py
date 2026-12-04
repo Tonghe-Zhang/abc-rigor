@@ -396,7 +396,18 @@ class DrawerRewardsTest(unittest.TestCase):
             default_counts.add(len(default["target_sequence"]))
             self.assertEqual(len(explicit["target_sequence"]), 2)
         self.assertEqual(default_counts, {2, 3, 4})
-        self.assertEqual(self.spec.reset_request_options(), {"target_count": 2, "stack_count": 2})
+        self.assertEqual(
+            self.spec.reset_request_options(),
+            {
+                "target_count": 2,
+                "stack_count": 2,
+                "drawer_properties": {
+                    "drawer_material": "random",
+                    "handle_material": "random",
+                    "slide_profile": "medium",
+                },
+            },
+        )
         self.assertIsNone(get_task_spec("multi_drawer_search").reset_request_options())
         native = get_task_spec("multi_drawer_search")
         self.assertIs(get_task_spec(native.prompt), native)

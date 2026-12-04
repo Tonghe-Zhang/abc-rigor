@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, fields as _fields
 from typing import Any
 
+from .assets.drawer_properties import DrawerPropertiesCfg
+
 _NUTS_BOLTS_MAX_OBJECTS_PER_TYPE = 20
 _LEGO_MAX_BLOCKS_PER_COLOR = 9
 
@@ -376,6 +378,7 @@ class MultiDrawerSearchResetRequest:
 
     target_count: int | None = None
     stack_count: int | None = None
+    drawer_properties: DrawerPropertiesCfg | None = None
 
     def __post_init__(self) -> None:
         if self.target_count is not None and (
@@ -386,6 +389,10 @@ class MultiDrawerSearchResetRequest:
             type(self.stack_count) is not int or not 1 <= self.stack_count <= 3
         ):
             raise ValueError("stack_count must be an integer between 1 and 3.")
+        if self.drawer_properties is not None:
+            object.__setattr__(
+                self, "drawer_properties", DrawerPropertiesCfg.from_value(self.drawer_properties)
+            )
 
     @classmethod
     def from_value(cls, value: Any | None) -> MultiDrawerSearchResetRequest:
