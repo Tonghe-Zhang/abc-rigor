@@ -23,6 +23,7 @@ without penalties or termination. Success requires all milestones for every requ
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import lzma
@@ -31,6 +32,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import uuid
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
@@ -652,12 +654,186 @@ class CapEvaluator:
                               metrics=met)
 
 
+# A complete capture is the atomically published capture/ directory. Limits include NPZ headers and JSON bytes.
+_PHYSICS_SNAPSHOT_MAX_BYTES = 1 << 20
+_PHYSICS_SNAPSHOT_JSON_BYTES = 256 << 10
+_PHYSICS_SNAPSHOT_WARNINGS = (
+    mujoco.mjtWarning.mjWARN_INERTIA,
+    mujoco.mjtWarning.mjWARN_BADQPOS,
+    mujoco.mjtWarning.mjWARN_BADQVEL,
+    mujoco.mjtWarning.mjWARN_BADQACC,
+    mujoco.mjtWarning.mjWARN_BADCTRL,
+)
+_PHYSICS_SNAPSHOT_TRIGGERS = (1, 2, 3)
+
+
+def _snapshot_json_value(value):
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, Path):
+        return str(value)
+    raise TypeError(f"unsupported snapshot metadata type: {type(value).__name__}")
+
+
+def _snapshot_time(value):
+    value = float(value)
+    return value if np.isfinite(value) else repr(value)
+
+
+class _PhysicsFailureSnapshot:
+    """Keep one native pre-step state; publish at most one failure capture per environment lifetime."""
+
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self.instance_id = uuid.uuid4().hex
+        self.reset_index = 0
+        self.attempted = False
+        self.state_spec = mujoco.mjtState.mjSTATE_INTEGRATION
+        self.warnings_before = np.empty((len(_PHYSICS_SNAPSHOT_WARNINGS), 2), dtype=np.int64)
+
+    def reset(self, env):
+        self.reset_index += 1
+        if self.attempted:
+            return
+        try:
+            size = mujoco.mj_stateSize(env.model, self.state_spec)
+            count = size + env.model.nu + 2 * len(env.act_ids)
+            if count * np.dtype(np.float64).itemsize > _PHYSICS_SNAPSHOT_MAX_BYTES - _PHYSICS_SNAPSHOT_JSON_BYTES:
+                raise ValueError("native state exceeds the physics snapshot allocation limit")
+            self.state = np.empty(size, dtype=np.float64)
+            self.ctrl = np.empty(env.model.nu, dtype=np.float64)
+            self.action = np.empty(len(env.act_ids), dtype=np.float64)
+            self.command = np.empty(len(env.act_ids), dtype=np.float64)
+        except Exception:
+            self.attempted = True
+            logger.exception("open_cap physics snapshot initialization failed: instance=%s reset=%s seed=%s",
+                             self.instance_id, self.reset_index, env.seed)
+
+    def before_step(self, env, action, command):
+        try:
+            mujoco.mj_getState(env.model, env.data, self.state, self.state_spec)
+            np.copyto(self.ctrl, env.data.ctrl)
+            np.copyto(self.action, np.asarray(action, dtype=float).reshape(-1))
+            np.copyto(self.command, command)
+            self.pre_time = float(env.data.time)
+            self.pre_step = env.cur_step
+            for index, kind in enumerate(_PHYSICS_SNAPSHOT_WARNINGS):
+                warning = env.data.warning[kind]
+                self.warnings_before[index] = warning.number, warning.lastinfo
+        except Exception:
+            self.attempted = True
+            logger.exception("open_cap physics snapshot pre-step capture failed: instance=%s reset=%s seed=%s",
+                             self.instance_id, self.reset_index, env.seed)
+
+    def after_step(self, env):
+        if self.attempted:
+            return
+        try:
+            fresh = [index for index in _PHYSICS_SNAPSHOT_TRIGGERS
+                     if env.data.warning[_PHYSICS_SNAPSHOT_WARNINGS[index]].number > self.warnings_before[index, 0]]
+            if not fresh:
+                return
+            # Latch before serialization or I/O, including failed writes. Resets never rearm this instance.
+            self.attempted = True
+            destination = self._write(env, fresh)
+            logger.error("open_cap physics snapshot saved: path=%s instance=%s reset=%s seed=%s native_step=%s",
+                         destination, self.instance_id, self.reset_index, env.seed, self.pre_step)
+        except Exception:
+            self.attempted = True
+            logger.exception("open_cap physics snapshot write failed: directory=%s instance=%s reset=%s seed=%s",
+                             self.directory, self.instance_id, self.reset_index, env.seed)
+
+    def _metadata(self, env, fresh):
+        m, d = env.model, env.data
+        option_fields = (
+            "timestep", "impratio", "tolerance", "ls_tolerance", "noslip_tolerance", "ccd_tolerance",
+            "sleep_tolerance", "gravity", "wind", "magnetic", "density", "viscosity", "o_margin", "o_solref",
+            "o_solimp", "o_friction", "integrator", "cone", "jacobian", "solver", "iterations", "ls_iterations",
+            "noslip_iterations", "ccd_iterations", "disableflags", "enableflags", "disableactuator",
+            "sdf_initpoints", "sdf_iterations",
+        )
+        warnings = {}
+        for index, kind in enumerate(_PHYSICS_SNAPSHOT_WARNINGS):
+            warning = d.warning[kind]
+            warnings[kind.name] = dict(before=self.warnings_before[index].tolist(),
+                                       after=[int(warning.number), int(warning.lastinfo)])
+        return dict(
+            format_version=1,
+            reset_identity=dict(instance=self.instance_id, process_id=os.getpid(), reset_index=self.reset_index,
+                                seed=env.seed),
+            replay=dict(
+                boundary="after_gripper_delay_before_mj_step",
+                instruction="Restore integration_state with mj_setState, then call mj_step once directly.",
+                requires="Matching reconstructed MjModel, MuJoCo version, native plugins and callbacks.",
+                limitation="Metadata does not prove historical model identity. Post-warning state may be auto-reset.",
+                excludes="Earlier action history, evaluator state and continuation beyond this native tick.",
+                state_spec_name="mjSTATE_INTEGRATION", state_spec=int(self.state_spec), state_size=len(self.state),
+            ),
+            mujoco=dict(python_version=mujoco.__version__, native_version=mujoco.mj_versionString()),
+            model_dimensions={name: int(getattr(m, name)) for name in
+                              ("nq", "nv", "na", "nu", "njnt", "nbody", "ngeom", "neq", "ntendon",
+                               "nmocap", "nuserdata", "npluginstate")},
+            model_options={name: np.asarray(getattr(m.opt, name)).tolist() for name in option_fields},
+            native_step=self.pre_step, pre_time=_snapshot_time(self.pre_time), post_time=_snapshot_time(d.time),
+            episode_start_time=_snapshot_time(env.t0),
+            fresh_warnings=[_PHYSICS_SNAPSHOT_WARNINGS[index].name for index in fresh], warnings=warnings,
+            joints=[dict(id=index, name=mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, index),
+                         type=int(m.jnt_type[index]), body_id=int(m.jnt_bodyid[index]),
+                         body=mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, int(m.jnt_bodyid[index])),
+                         qpos_address=int(m.jnt_qposadr[index]), dof_address=int(m.jnt_dofadr[index]))
+                    for index in range(m.njnt)],
+            scene=dict(task=TASK, asset_pack=dict(name=PACK.name, archive=PACK.archive), seed=env.seed,
+                       task_kwargs=env.opts, swaps=env.scene["swaps"], adds=[a for a, _ in env.scene["adds"]],
+                       layout=env.layout_info, fixture=env.fixture_info, fixture_present=env.fixture_present,
+                       targets=env.targets, prompt=env.prompt),
+            calibration=dict(hardware=env.hardware_metadata(),
+                             variant=None if env.variant is None else env.variant.metadata(),
+                             physics_profile=env.physics_profile_metadata(), joint_offset=env.joint_offset,
+                             grip_scale=env.grip_scale, grip_indices=env.grip_idx, actuator_ids=env.act_ids,
+                             actuator_bias=env.act_bias, gripper_delay_steps=env._gdelay.n),
+            artifact_limit_bytes=_PHYSICS_SNAPSHOT_MAX_BYTES,
+        )
+
+    def _write(self, env, fresh):
+        # Serialize and enforce both limits before creating files. No contacts, images, MjData or model dump.
+        arrays = io.BytesIO()
+        np.savez(arrays, integration_state=self.state, ctrl=self.ctrl, input_action=self.action,
+                 actuator_command=self.command, dof_joint_id=env.model.dof_jntid,
+                 actuator_trnid=env.model.actuator_trnid)
+        array_bytes = arrays.getvalue()
+        if len(array_bytes) > _PHYSICS_SNAPSHOT_MAX_BYTES - _PHYSICS_SNAPSHOT_JSON_BYTES:
+            raise ValueError("physics snapshot NPZ exceeds its byte limit")
+        metadata = io.BytesIO()
+        encoder = json.JSONEncoder(default=_snapshot_json_value, allow_nan=False, sort_keys=True, indent=2)
+        for chunk in encoder.iterencode(self._metadata(env, fresh)):
+            encoded = chunk.encode("utf-8")
+            if metadata.tell() + len(encoded) > _PHYSICS_SNAPSHOT_JSON_BYTES:
+                raise ValueError("physics snapshot JSON exceeds its byte limit")
+            metadata.write(encoded)
+        json_bytes = metadata.getvalue()
+        self.directory.mkdir(parents=True, exist_ok=True)
+        # mkdtemp exclusively reserves a new parent; capture cannot overwrite an older artifact.
+        parent = Path(tempfile.mkdtemp(prefix="cap-physics-", dir=self.directory))
+        pending = parent / ".pending"
+        pending.mkdir()
+        with (pending / "state.npz").open("xb") as stream:
+            stream.write(array_bytes)
+        with (pending / "metadata.json").open("xb") as stream:
+            stream.write(json_bytes)
+        destination = parent / "capture"
+        pending.rename(destination)
+        return destination
+
+
 # ======================================================================================================== env
 class CapAbcEnv:
     """abc_sim env surface (abc_sim.plugins.SimEnvSurface) for open_cap.  step() = ONE physics step."""
 
     # This portable retains its physical linear fingers for every station / camera preset.
     physical_gripper = "linear"
+    _physics_failure_snapshot: _PhysicsFailureSnapshot | None = None
     # policy key -> model camera: the standard abc_sim station cameras (or a one-model YAM variant's), see abc_hw
     POLICY_CAMERAS = dict(abc_hw.POLICY_CAMERAS)
     CAMERAS = tuple(POLICY_CAMERAS.values())
@@ -669,7 +845,7 @@ class CapAbcEnv:
     def __init__(self, spec: SimTaskSpec | None = None, *, seed: int = 0, prompt: str | None = None,
                  max_seconds: float = 60.0, reward_mode: str = "native", terminate_on_success: bool = True,
                  terminate_on_failure: bool = True, task_kwargs: dict | None = None,
-                 physics_profile=None, **_ignored: Any):
+                 physics_profile=None, physics_failure_snapshot_dir: str | Path | None = None, **_ignored: Any):
         self.spec, self.fixed_prompt = spec, prompt
         self.max_seconds, self.reward_mode = float(max_seconds), reward_mode
         if not np.isfinite(self.max_seconds) or self.max_seconds <= 0:
@@ -683,6 +859,8 @@ class CapAbcEnv:
         self._hw_kwargs = abc_hw.hw_kwargs(_ignored)
         self.variant = None
         self.physics_profile = resolve_physics_profile(physics_profile)
+        self._physics_failure_snapshot = (None if physics_failure_snapshot_dir is None
+                                          else _PhysicsFailureSnapshot(physics_failure_snapshot_dir))
         self._build(int(seed))
 
     def physics_profile_metadata(self) -> dict | None:
@@ -786,6 +964,8 @@ class CapAbcEnv:
             a, b = self.target_phrases[:2]
             self.prompt = self.fixed_prompt or str(rng.choice(PROMPTS2)).format(
                 a=a, b=b, la=self.cs[targets[0]]["lid_word"], lb=self.cs[targets[1]]["lid_word"])
+        if self._physics_failure_snapshot is not None:
+            self._physics_failure_snapshot.reset(self)
 
     def _validate_reset_state(self, seed: int, phase: str) -> None:
         """Reject numerical failures before admitting a reset to the evaluator."""
@@ -853,7 +1033,15 @@ class CapAbcEnv:
         d.ctrl[self.act_ids[arm]] = c[arm]
         for _ in range(int(physics_steps)):
             self._gdelay.step(d, c[gi])          # gripper command reaches the servo GRIP_DELAY_S late (real transport delay)
-            mujoco.mj_step(m, d)
+            snapshot = self._physics_failure_snapshot
+            if snapshot is None or snapshot.attempted:
+                mujoco.mj_step(m, d)
+            else:
+                snapshot.before_step(self, action, c)
+                try:
+                    mujoco.mj_step(m, d)
+                finally:
+                    snapshot.after_step(self)
             ev.after_physics_step(m, d)
             self.cur_step += 1
             if self._done() or float(d.time - self.t0) >= self.max_seconds:
@@ -925,13 +1113,14 @@ class CapAbcEnv:
 # ======================================================================================================== registration
 def _make(*, task=None, prompt=None, seed=0, max_episode_steps=None, terminate_on_success=True,
           terminate_on_failure=True, reward_mode="native", task_kwargs=None, max_seconds=None,
-          physics_profile=None, **_ignored):
+          physics_profile=None, physics_failure_snapshot_dir=None, **_ignored):
     if max_seconds is None:   # max_episode_steps counts physics steps (2 ms) when given
         max_seconds = 60.0 if not max_episode_steps else float(max_episode_steps) * 0.002
     return CapAbcEnv(task if isinstance(task, SimTaskSpec) else None, seed=int(seed or 0), prompt=prompt,
                      max_seconds=max_seconds, reward_mode=reward_mode, terminate_on_success=terminate_on_success,
                      terminate_on_failure=terminate_on_failure, task_kwargs=task_kwargs,
-                     physics_profile=physics_profile, **abc_hw.hw_kwargs(_ignored))
+                     physics_profile=physics_profile, physics_failure_snapshot_dir=physics_failure_snapshot_dir,
+                     **abc_hw.hw_kwargs(_ignored))
 
 
 def register(replace: bool = True) -> None:
