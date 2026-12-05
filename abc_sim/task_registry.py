@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from abc_sim.task_specs import SimTaskSpec, maybe_get_task_spec
-
 
 _MODELS_DIR = Path(__file__).parent / "models"
 
@@ -50,6 +49,8 @@ _SCENE_TASKS: tuple[SceneTaskSpec, ...] = (
     SceneTaskSpec(name="marker", scene_xml=_MODELS_DIR / "yam_marker_scene.xml"),
     SceneTaskSpec(name="ball_sorting", scene_xml=_MODELS_DIR / "yam_ball_sorting_scene.xml"),
     SceneTaskSpec(name="ball_tray_balancing", scene_xml=_MODELS_DIR / "yam_ball_tray_balancing_scene.xml"),
+    SceneTaskSpec(name="shell_game", scene_xml=_MODELS_DIR / "yam_shell_game_scene.xml"),
+    SceneTaskSpec(name="sticky_note_instruction", scene_xml=_MODELS_DIR / "yam_sticky_note_instruction_scene.xml"),
     SceneTaskSpec(name="empty", scene_xml=_MODELS_DIR / "yam_bimanual_empty.xml"),
     SceneTaskSpec(name="dishrack", scene_xml=_MODELS_DIR / "yam_dishrack_base.xml"),
     SceneTaskSpec(name="chess", scene_xml=_MODELS_DIR / "yam_chess_scene.xml"),
@@ -85,14 +86,9 @@ _SCENE_TASK_ALIASES = {
     "water_bottles": "put_bottles",
 }
 
-SCENE_XMLS: dict[str, Path] = {
-    spec.name: spec.scene_xml
-    for spec in _SCENE_TASKS
-}
+SCENE_XMLS: dict[str, Path] = {spec.name: spec.scene_xml for spec in _SCENE_TASKS}
 
-DEFAULT_SCENE_XML = Path(
-    os.environ.get("MUJOCO_SCENE_XML", str(SCENE_XMLS["bottles"]))
-)
+DEFAULT_SCENE_XML = Path(os.environ.get("MUJOCO_SCENE_XML", str(SCENE_XMLS["bottles"])))
 
 
 def list_scene_tasks() -> tuple[SceneTaskSpec, ...]:

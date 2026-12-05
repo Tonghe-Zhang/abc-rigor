@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import copy
 import json
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-import xml.etree.ElementTree as ET
 
 import mujoco
 import numpy as np
 import pytest
-
 from abc_sim.randomization.core import RandomizationState
 from abc_sim.randomization.tasks.rl_conveyor import (
     CATEGORY_POOL,
@@ -46,7 +45,7 @@ def metadata(count=3, targets=None, direction=-1):
             for i, target in enumerate(target_mask)
         ],
         "belt_speed_y": direction * 0.1,
-        "prompt": episode_prompt(variant, category),
+        "prompt": episode_prompt(variant, category, count),
     }
 
 
@@ -200,9 +199,9 @@ class Fixture:
 
 
 def test_original_task_registry_is_unchanged_and_new_task_is_distinct():
+    from abc_sim.randomization.registry import TASK_RANDOMIZERS
     from abc_sim.task_eval.registry import _TASK_EVALUATORS
     from abc_sim.task_runtime.registry import _TASK_RUNTIMES
-    from abc_sim.randomization.registry import TASK_RANDOMIZERS
 
     assert (
         get_task_spec("conveyor_pick").evaluator_name == "conveyor_pick_objects_in_bin"
@@ -463,6 +462,8 @@ def test_unassisted_dynamic_belt_exits_refund_only_distractors(direction):
     assert result.metrics["normal_exit_mask"].all()
     assert result.scalar_reward() == 0
     assert not result.scalar_success()
+    assert not result.metrics["ever_failed"][0]
+    result = f.sample(3.01)
     assert result.metrics["ever_failed"][0]
     assert len(runtime._removed_objects) == 4
     assert all(
@@ -546,6 +547,9 @@ def test_seeded_sampler_covers_both_variants_categories_counts_and_orders():
             "abc_sim.randomization.tasks.rl_conveyor._conveyor_pick_spawn_z",
             return_value=0.84,
         ),
+        mock.patch(
+            "abc_sim.randomization.tasks.rl_conveyor._object_scale", return_value=1.0
+        ),
         mock.patch.object(randomizer, "_reload"),
     ):
         for seed in range(128):
@@ -615,6 +619,9 @@ def test_sampled_state_is_applied_at_recorded_precision():
             "abc_sim.randomization.tasks.rl_conveyor._conveyor_pick_spawn_z",
             return_value=0.84123456,
         ),
+        mock.patch(
+            "abc_sim.randomization.tasks.rl_conveyor._object_scale", return_value=1.0
+        ),
         mock.patch.object(randomizer, "_reload"),
     ):
         state = randomizer.randomize(f.model, f.data, seed=0)
@@ -623,4 +630,5 @@ def test_sampled_state_is_applied_at_recorded_precision():
         np.testing.assert_array_equal(
             f.data.joint(joint).qpos, [*pose["pos"], *pose["quat"]]
         )
-        assert pose["pos"][2] != round(pose["pos"][2], 4)
+        assert pose["pos"][0] != round(pose["pos"][0], 4)
+        assert pose["pos"][2] == pytest.approx(0.015 + 0.02 + 0.0005)

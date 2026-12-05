@@ -81,14 +81,15 @@ How the values were fitted:
 tongs task. Each seed draws:
 - a destination: a real2sim paper bag (p 0.5; rigid box in the default fast mode, deformable flex with `fast=False`),
   a tray (p 0.25) or a scanned bowl (p 0.25);
-- 1, 2 or 3 targets with equal probability. Each target is a real2sim bread (p 0.75 with a bag, 0.5 otherwise) or a
-  catalogue object of a class no other target uses;
+- 1, 2 or 3 targets with equal probability. Each target is a rigid catalogue object of a class no other target
+  uses. Deformable library breads and catalogue bread objects are excluded;
 - 2-4 distractors (lego, markers, screws, nuts, ...), each of a class no target uses, so the prompt never has to tell
   two same-class objects apart.
 
-Bread into a bag is the most likely scene. The prompts are compositional, for example "Grab the tongs and use them to
-move the bagel and the red block into the bowl". Reward: targets inside the receptacle. Lifting a distractor with the
-tongs is a failure (`distractor*_picked_wrong_object`, -0.5), and so is any robot touch, as in the bag task.
+The prompts are compositional, for example "Grab the tongs and use them to move the orange and the red block into
+the bowl". Each target's first genuine tongs lift earns a retained 0.5/N, and its current valid placement earns
+0.5/N. Direct-hand transport cannot earn target credit. Wrong picks and drops are recoverable incidents with no
+penalty or early termination.
 task_kwargs `dest` ("bag" / "tray" / "bowl"; `preset` is an alias) and `n_targets` (1-3) pin the draw. `tongs_bread_bag` has been removed:
 it is the bag / bread case of this task.
 

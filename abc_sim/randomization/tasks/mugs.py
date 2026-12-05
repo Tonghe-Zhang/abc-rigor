@@ -37,6 +37,7 @@ from ..core import (
 )
 from ..requests import MugResetRequest
 
+
 class MugVariantRandomizer(SceneRandomizer):
     """Base randomizer for mug tasks that swap mug mesh variants on reset."""
 
@@ -479,6 +480,82 @@ class MugTreeRandomizer(MugVariantRandomizer):
         *_mug_perturbations,
     ]
 
+    _rack_finishes = (
+        ("original", (1.0, 1.0, 1.0)),
+        ("light_wood", (0.85, 0.66, 0.43)),
+        ("dark_wood", (0.31, 0.17, 0.08)),
+        ("red_paint", (0.65, 0.13, 0.10)),
+        ("blue_paint", (0.12, 0.30, 0.62)),
+        ("green_paint", (0.16, 0.43, 0.23)),
+        ("cream_paint", (0.86, 0.80, 0.63)),
+        ("purple_paint", (0.43, 0.22, 0.52)),
+        ("teal_paint", (0.12, 0.48, 0.46)),
+        ("orange_paint", (0.76, 0.37, 0.09)),
+    )
+
+    def _apply_rack_finish(self, model, finish: str) -> None:
+        """Update only texture/material buffers, retaining the compiled scene."""
+        finishes = dict(self._rack_finishes)
+        if finish not in finishes:
+            raise ValueError(f"Unknown mug-rack finish {finish!r}")
+        material = model.material("mug_tree_mat").id
+        texture = int(model.mat_texid[material, 1])
+        start = int(model.tex_adr[texture])
+        length = int(model.tex_width[texture] * model.tex_height[texture] * model.tex_nchannel[texture])
+        if not hasattr(self, "_rack_baseline"):
+            self._rack_baseline = (
+                model.tex_data[start : start + length].copy(),
+                float(model.mat_specular[material]),
+                float(model.mat_shininess[material]),
+            )
+        pixels, specular, shininess = self._rack_baseline
+        if pixels.size != length:
+            raise ValueError("Mug rack texture dimensions changed across scene variants.")
+        if finish == "original":
+            model.tex_data[start : start + length] = pixels
+            model.mat_specular[material] = specular
+            model.mat_shininess[material] = shininess
+            return
+        source = pixels.reshape(-1, int(model.tex_nchannel[texture])).astype(float)
+        grain = source[:, :3].mean(axis=1) / 255.0
+        modulation = 0.65 + 0.35 * grain if finish.endswith("wood") else 0.97 + 0.03 * grain
+        source[:, :3] = 255 * modulation[:, None] * np.asarray(finishes[finish])
+        model.tex_data[start : start + length] = np.rint(source).astype(np.uint8).ravel()
+        model.mat_specular[material] = 0.08
+        model.mat_shininess[material] = 0.05
+
+    def _record_rack_finish(self, model, state, seed):
+        rng = np.random.default_rng(np.random.SeedSequence([seed or 0, 0x5241434B]))
+        finish = self._rack_finishes[int(rng.integers(len(self._rack_finishes)))][0]
+        state.metadata["rack_finish"] = finish
+        self._apply_rack_finish(model, finish)
+        self._refresh_rack_texture(model)
+
+    def _refresh_rack_texture(self, model):
+        if self._env_ref is not None:
+            material = model.material("mug_tree_mat").id
+            self._env_ref._refresh_background_textures([int(model.mat_texid[material, 1])])
+
+    def _validate_scene(self, model, state):
+        mug_variants = self._mug_variants_from_state(state)
+        count = len(mug_variants)
+        if state.metadata.get("mug_count", count) != count:
+            raise ValueError("Recorded mug_count does not match mug_variants.")
+        expected = {f"{name}_jnt" for name in self.mug_body_names[:count]}
+        recorded = {
+            f"{name}_jnt" for name in self.mug_body_names
+            if f"{name}_jnt" in state.object_states
+        }
+        if recorded != expected:
+            raise ValueError("Recorded mug poses do not match the active mug count.")
+
+    def _restore_scene(self, model, data, state):
+        result = super()._restore_scene(model, data, state)
+        model = self._env_ref.model if self._env_ref is not None else model
+        self._apply_rack_finish(model, state.metadata.get("rack_finish", "original"))
+        self._refresh_rack_texture(model)
+        return result
+
     def randomize(
         self,
         model: Any,
@@ -490,12 +567,15 @@ class MugTreeRandomizer(MugVariantRandomizer):
         reset_request = MugResetRequest.from_value(request)
         requested_mug_variants = self._resolve_mug_variants(rng, reset_request)
         requested_count = len(requested_mug_variants)
+        minimum_count = (
+            requested_count if reset_request.mug_count is not None else self.min_mug_count
+        )
         should_randomize_scales = (
             True if reset_request.randomize_scales is None else bool(reset_request.randomize_scales)
         )
 
         last_scale_states: dict[str, float] = {}
-        for candidate_count in range(requested_count, self.min_mug_count - 1, -1):
+        for candidate_count in range(requested_count, minimum_count - 1, -1):
             mug_variants = requested_mug_variants[:candidate_count]
             self._set_active_mug_count(candidate_count)
             scale_states = self._sample_scale_states(rng) if should_randomize_scales else {}
@@ -531,9 +611,10 @@ class MugTreeRandomizer(MugVariantRandomizer):
             if mug_colors:
                 state.metadata["mug_colors"] = mug_colors
                 self._apply_plain_mug_colors(model, mug_colors, mug_variants)
+            self._record_rack_finish(model, state, seed)
             return state
 
-        mug_variants = requested_mug_variants[: self.min_mug_count]
+        mug_variants = requested_mug_variants[:minimum_count]
         self._set_active_mug_count(len(mug_variants))
         self._current_scale_states = dict(last_scale_states)
         self._reload_mug_variant_scene(mug_variants, last_scale_states)
@@ -541,28 +622,25 @@ class MugTreeRandomizer(MugVariantRandomizer):
             model = self._env_ref.model
             data = self._env_ref.data
         logger.warning(
-            "%s: no collision-free mug placement found after reducing to %d mug; using a single-mug sample",
+            "%s: no collision-free placement found with %d mugs; retrying the same count",
             type(self).__name__,
-            self.min_mug_count,
+            minimum_count,
         )
+        if reset_request.mug_count is None:
+            metadata.update(requested_mug_count=requested_count, mug_count_reduced=True)
         state = self._randomize_pose_with_rng(
             model=model,
             data=data,
             seed=seed,
             rng=rng,
             scale_states=last_scale_states,
-            metadata={
-                "mug_variant": mug_variants[0],
-                "mug_variants": list(mug_variants),
-                "mug_count": len(mug_variants),
-                "requested_mug_count": requested_count,
-                "mug_count_reduced": True,
-            },
+            metadata=metadata,
         )
         mug_colors = self._sample_plain_mug_colors(rng, mug_variants)
         if mug_colors:
             state.metadata["mug_colors"] = mug_colors
             self._apply_plain_mug_colors(model, mug_colors, mug_variants)
+        self._record_rack_finish(model, state, seed)
         return state
 
     def _set_active_mug_count(self, mug_count: int) -> None:
@@ -1022,8 +1100,6 @@ class MugFlipRandomizer(MugVariantRandomizer):
             }
 
         return states
-
-
 
 
 __all__ = ["MugFlipRandomizer", "MugTreeRandomizer", "MugVariantRandomizer"]
