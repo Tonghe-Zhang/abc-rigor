@@ -16,6 +16,8 @@ PER_EPISODE_MODEL_FIELD_DTYPES = {
     "body_quat": np.float32,
     "mat_rgba": np.float32,
     "mat_texid": np.int32,
+    "mat_specular": np.float32,
+    "mat_shininess": np.float32,
 }
 PER_EPISODE_MODEL_FIELDS = tuple(PER_EPISODE_MODEL_FIELD_DTYPES)
 
@@ -44,8 +46,16 @@ def _put_model_and_data_safe(
         safe_sizes = {key: (0 if value is None else value) for key, value in sizes.items()}
         return original_create_array(data, spec, safe_sizes, *args, **kwargs)
 
-    resolved_nconmax = int(nconmax) if nconmax is not None else max(int(getattr(mjm, "nconmax", 0) or 0), int(getattr(mjd, "ncon", 0) or 0), 4096)
-    resolved_njmax = int(njmax) if njmax is not None else max(int(getattr(mjm, "njmax", 0) or 0), int(getattr(mjd, "nefc", 0) or 0), 4096)
+    resolved_nconmax = (
+        int(nconmax)
+        if nconmax is not None
+        else max(int(getattr(mjm, "nconmax", 0) or 0), int(getattr(mjd, "ncon", 0) or 0), 4096)
+    )
+    resolved_njmax = (
+        int(njmax)
+        if njmax is not None
+        else max(int(getattr(mjm, "njmax", 0) or 0), int(getattr(mjd, "nefc", 0) or 0), 4096)
+    )
 
     put_data_kwargs = {
         "nworld": nworld,
@@ -82,9 +92,7 @@ class WarpReplayRuntime:
             import mujoco_warp as mjw
             import warp as wp
         except ImportError as exc:
-            raise RuntimeError(
-                "Sim camera rendering requires optional dependencies: mujoco_warp and warp."
-            ) from exc
+            raise RuntimeError("Sim camera rendering requires optional dependencies: mujoco_warp and warp.") from exc
 
         self._mjw = mjw
         self._wp = wp
@@ -153,9 +161,7 @@ class WarpReplayRuntime:
         """Upload a replay qpos sequence to the same device as Warp data."""
         qpos_frames = np.asarray(qpos_frames, dtype=np.float32)
         if qpos_frames.ndim != 2 or qpos_frames.shape[1] != self.mjm.nq:
-            raise ValueError(
-                f"Expected qpos frame shape (T, {self.mjm.nq}), got {qpos_frames.shape}"
-            )
+            raise ValueError(f"Expected qpos frame shape (T, {self.mjm.nq}), got {qpos_frames.shape}")
         return self._wp.array(
             qpos_frames,
             dtype=self._wp.float32,
@@ -255,13 +261,9 @@ class WarpReplayRuntime:
         """Copy a batch of qpos frames into the first worlds of Warp data."""
         qpos_batch = np.asarray(qpos_batch, dtype=np.float32)
         if qpos_batch.ndim != 2 or qpos_batch.shape[1] != self.mjm.nq:
-            raise ValueError(
-                f"Expected qpos batch shape (B, {self.mjm.nq}), got {qpos_batch.shape}"
-            )
+            raise ValueError(f"Expected qpos batch shape (B, {self.mjm.nq}), got {qpos_batch.shape}")
         if qpos_batch.shape[0] > self.nworld:
-            raise ValueError(
-                f"Batch size {qpos_batch.shape[0]} exceeds runtime world count {self.nworld}"
-            )
+            raise ValueError(f"Batch size {qpos_batch.shape[0]} exceeds runtime world count {self.nworld}")
 
         self._wp.copy(
             self.d_warp.qpos[: qpos_batch.shape[0]],
@@ -272,9 +274,7 @@ class WarpReplayRuntime:
         """Copy a control batch into Warp data."""
         ctrl_batch = np.asarray(ctrl_batch, dtype=np.float32)
         if ctrl_batch.ndim != 2 or ctrl_batch.shape != (self.nworld, self.mjm.nu):
-            raise ValueError(
-                f"Expected ctrl batch shape {(self.nworld, self.mjm.nu)}, got {ctrl_batch.shape}"
-            )
+            raise ValueError(f"Expected ctrl batch shape {(self.nworld, self.mjm.nu)}, got {ctrl_batch.shape}")
         self._copy_field(self.d_warp.ctrl, ctrl_batch, dtype=self._wp.float32)
 
     def load_qpos_batch_from_device(self, qpos_frames_device, *, start: int, stop: int) -> None:
@@ -286,9 +286,7 @@ class WarpReplayRuntime:
         if actual > self.nworld:
             raise ValueError(f"Batch size {actual} exceeds runtime world count {self.nworld}")
         if len(qpos_frames_device.shape) != 2 or qpos_frames_device.shape[1] != self.mjm.nq:
-            raise ValueError(
-                f"Expected device qpos frame shape (T, {self.mjm.nq}), got {qpos_frames_device.shape}"
-            )
+            raise ValueError(f"Expected device qpos frame shape (T, {self.mjm.nq}), got {qpos_frames_device.shape}")
 
         self._wp.copy(
             self.d_warp.qpos[:actual],
@@ -309,33 +307,25 @@ class WarpReplayRuntime:
         """Copy a full batch of simulation state into Warp data."""
         qpos = np.asarray(qpos, dtype=np.float32)
         if qpos.ndim != 2 or qpos.shape != (self.nworld, self.mjm.nq):
-            raise ValueError(
-                f"Expected qpos shape {(self.nworld, self.mjm.nq)}, got {qpos.shape}"
-            )
+            raise ValueError(f"Expected qpos shape {(self.nworld, self.mjm.nq)}, got {qpos.shape}")
         self._copy_field(self.d_warp.qpos, qpos, dtype=self._wp.float32)
 
         if qvel is not None and self.mjm.nv > 0:
             qvel = np.asarray(qvel, dtype=np.float32)
             if qvel.shape != (self.nworld, self.mjm.nv):
-                raise ValueError(
-                    f"Expected qvel shape {(self.nworld, self.mjm.nv)}, got {qvel.shape}"
-                )
+                raise ValueError(f"Expected qvel shape {(self.nworld, self.mjm.nv)}, got {qvel.shape}")
             self._copy_field(self.d_warp.qvel, qvel, dtype=self._wp.float32)
 
         if ctrl is not None and self.mjm.nu > 0:
             ctrl = np.asarray(ctrl, dtype=np.float32)
             if ctrl.shape != (self.nworld, self.mjm.nu):
-                raise ValueError(
-                    f"Expected ctrl shape {(self.nworld, self.mjm.nu)}, got {ctrl.shape}"
-                )
+                raise ValueError(f"Expected ctrl shape {(self.nworld, self.mjm.nu)}, got {ctrl.shape}")
             self._copy_field(self.d_warp.ctrl, ctrl, dtype=self._wp.float32)
 
         if act is not None and self.mjm.na > 0 and hasattr(self.d_warp, "act"):
             act = np.asarray(act, dtype=np.float32)
             if act.shape != (self.nworld, self.mjm.na):
-                raise ValueError(
-                    f"Expected act shape {(self.nworld, self.mjm.na)}, got {act.shape}"
-                )
+                raise ValueError(f"Expected act shape {(self.nworld, self.mjm.na)}, got {act.shape}")
             self._copy_field(self.d_warp.act, act, dtype=self._wp.float32)
 
         if mocap_pos is not None and self.mjm.nmocap > 0:
@@ -603,12 +593,16 @@ class RendererWrapper:
     def _render_numpy_mjwarp(self, *, actual_batch: int) -> np.ndarray:
         self._mjw.refit_bvh(self.m_warp, self.d_warp, self._rc)
         self._mjw.render(self.m_warp, self.d_warp, self._rc)
-        rgba = self._rc.rgb_data.numpy().view(np.uint8).reshape(
-            self.nworld,
-            self.ncam,
-            self.height,
-            self.width,
-            4,
+        rgba = (
+            self._rc.rgb_data.numpy()
+            .view(np.uint8)
+            .reshape(
+                self.nworld,
+                self.ncam,
+                self.height,
+                self.width,
+                4,
+            )
         )
         return rgba[:actual_batch, :, :, :, [2, 1, 0]].copy()
 

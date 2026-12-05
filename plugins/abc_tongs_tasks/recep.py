@@ -1,23 +1,26 @@
-"""tongs_pick_place: grab the tongs, pick up 1-3 named objects and put them into one receptacle (user design 2026-11-29).
+"""tongs_pick_place: grab the tongs, pick up 1-3 named objects and put them into one receptacle (user design
+2026-11-29).
 
 Per seed (own streams, independent of the pack's scene streams):
   destination   the real2sim flex paper bag (p 0.5), else an empty tray (p 0.25: the tray mesh, 6 colours, x0.85-1.0)
                 or a scanned bowl (p 0.25: 12 scans, x1.6-1.9) -- the place pack's receptacle builders.
-  k targets     1, 2 or 3 (uniform).  Each slot is a library bread with p 0.75 (bag) / 0.5 (tray, bowl), else a real
-                pick-catalogue object of a new class.  All breads in the scene are targets (they start on the bread tray).
+  k targets     1, 2 or 3 (uniform), each a rigid pick-catalogue object of a new class.
+                Deformable library breads and catalogue bread objects are excluded.
   distractors   2-4 real catalogue objects, all of classes not used by any target (the prompt never needs "which one").
   tong pose     always robot-right; tips always point away from the robot.
-Evaluator (TongPPEval) = the pack's bread -> bag tongs evaluator with the catalogue targets / distractors registered as extra
+Evaluator (TongPPEval) = the pack's bread -> bag tongs evaluator with the catalogue targets / distractors registered
+as extra
 "bread" keys (50+i): success = every target released inside the receptacle, resting, supported, carried with the tongs;
 Each target's first genuine tongs lift earns 0.5/N permanently; its current valid placement earns 0.5/N.
 Wrong picks, drops and direct hand contact are recoverable incidents with no penalty or task termination.
 Pack modules are imported lazily (after the plugin's _use_pack("pick")).
 """
+
 from __future__ import annotations
 
-from copy import deepcopy
 import os
 import re
+from copy import deepcopy
 
 import mujoco
 import numpy as np
@@ -25,17 +28,37 @@ import numpy as np
 P_DEST = {"bag": 0.5, "tray": 0.25, "bowl": 0.25}
 N_TARGETS = (1, 2, 3)
 N_DISTRACTORS = (2, 4)
-P_BREAD = {"bag": 0.75, "tray": 0.5, "bowl": 0.5}
+P_BREAD = {"bag": 0.0, "tray": 0.0, "bowl": 0.0}
 STREAMS = dict(dest=131, objects=132, poses=133, recep=134)
-PALETTE = dict(lavender=(0.55, 0.545, 0.625), black=(0.08, 0.08, 0.09), white=(0.88, 0.88, 0.86),
-               beige=(0.76, 0.69, 0.57), grey=(0.45, 0.47, 0.50), dark_green=(0.18, 0.30, 0.24))
+PALETTE = dict(
+    lavender=(0.55, 0.545, 0.625),
+    black=(0.08, 0.08, 0.09),
+    white=(0.88, 0.88, 0.86),
+    beige=(0.76, 0.69, 0.57),
+    grey=(0.45, 0.47, 0.50),
+    dark_green=(0.18, 0.30, 0.24),
+)
 BOWL_SCALE, TRAY2_SCALE = (1.6, 1.9), (0.85, 1.0)
-BOWL_NAMES = ["blue", "blue_2", "white", "white_2", "white_3", "white_4", "white_5", "white_6", "white_7", "white_8",
-              "white_9", "yellow"]
-CLAYOUT = dict(tray=dict(x=(0.33, 0.95), y=(-0.45, 0.45), yaw=(-np.pi / 2, np.pi / 2), reach=0.60),
-               bowl=dict(x=(0.36, 0.85), y=(-0.47, 0.47), yaw=(-np.pi, np.pi), reach=0.56))
+BOWL_NAMES = [
+    "blue",
+    "blue_2",
+    "white",
+    "white_2",
+    "white_3",
+    "white_4",
+    "white_5",
+    "white_6",
+    "white_7",
+    "white_8",
+    "white_9",
+    "yellow",
+]
+CLAYOUT = dict(
+    tray=dict(x=(0.33, 0.95), y=(-0.45, 0.45), yaw=(-np.pi / 2, np.pi / 2), reach=0.60),
+    bowl=dict(x=(0.36, 0.85), y=(-0.47, 0.47), yaw=(-np.pi, np.pi), reach=0.56),
+)
 OBJ_REGION = dict(x=(0.33, 1.11), y=(-0.51, 0.51), reach=0.56, base_clear=0.13, gap=0.03, tries=400, restarts=40)
-GOAL_Z_EXTRA = 0.06          # interior box height above the rim (things may stick out of a bowl / tray)
+GOAL_Z_EXTRA = 0.06  # interior box height above the rim (things may stick out of a bowl / tray)
 SCENE_LAYOUT_ATTEMPTS = 16
 
 
@@ -46,9 +69,21 @@ class _PlacementError(RuntimeError):
 def obj_class(name: str) -> str:
     """look-class of a pick-catalogue object (distinct classes => unambiguous nouns)"""
     s = name.split("__")[-1].lower()
-    for key, cls in (("paint_jar", "paint_jar"), ("mango", "mango"), ("bunch", "banana"), ("glass_jar", "glass_jar"),
-                     ("bit_", "bit"), ("toy_car", "toy_car"), ("toy_vehicle", "toy_car"), ("croissant", "bread"),
-                     ("bun", "bread"), ("block", "block"), ("cube", "block"), ("pink_", "block"), ("wood_end", "block")):
+    for key, cls in (
+        ("paint_jar", "paint_jar"),
+        ("mango", "mango"),
+        ("bunch", "banana"),
+        ("glass_jar", "glass_jar"),
+        ("bit_", "bit"),
+        ("toy_car", "toy_car"),
+        ("toy_vehicle", "toy_car"),
+        ("croissant", "bread"),
+        ("bun", "bread"),
+        ("block", "block"),
+        ("cube", "block"),
+        ("pink_", "block"),
+        ("wood_end", "block"),
+    ):
         if key in s:
             return cls
     return s
@@ -73,8 +108,8 @@ TEMPLATES = (
     "Please {g} the tongs and {U} {O} {P} {D}",
 )
 PREP = {"bag": ("into", "inside"), "tray": ("onto", "into"), "bowl": ("into", "inside")}
-MOTION = ("move", "transfer", "carry", "put")          # take the destination directly ("move X into Y")
-PLACE = ("put", "place", "drop", "release")      # static verbs ("grip X") get "and drop it into Y"
+MOTION = ("move", "transfer", "carry", "put")  # take the destination directly ("move X into Y")
+PLACE = ("put", "place", "drop", "release")  # static verbs ("grip X") get "and drop it into Y"
 
 
 def dest_phrase(rec: dict, rng) -> str:
@@ -82,14 +117,18 @@ def dest_phrase(rec: dict, rng) -> str:
         return str(rng.choice(["the paper bag", "the brown paper bag", "the bag"]))
     if rec["kind"] == "tray":
         c = rec["colour"].replace("_", " ")
-        return str(rng.choice([f"the empty {c} tray", f"the {c} tray"])) if rec.get("bread_tray") is False else f"the empty {c} tray"
+        return (
+            str(rng.choice([f"the empty {c} tray", f"the {c} tray"]))
+            if rec.get("bread_tray") is False
+            else f"the empty {c} tray"
+        )
     return f"the {rec['name']} bowl"
 
 
 def sample_prompt(rng, nouns: list[str], rec: dict) -> str:
-    O = _join([n if n.startswith(("the ", "both ", "all ")) else f"the {n}" for n in nouns])
+    object_name = _join([n if n.startswith(("the ", "both ", "all ")) else f"the {n}" for n in nouns])
     D = dest_phrase(rec, rng)
-    many = len(nouns) > 1 or O.startswith(("both ", "all ", "the two ", "the three "))
+    many = len(nouns) > 1 or object_name.startswith(("both ", "all ", "the two ", "the three "))
     for _ in range(20):
         t, G, U = str(rng.choice(TEMPLATES)), str(rng.choice(GET)), str(rng.choice(USE))
         if G in ("Use", "Leverage") and "and use them" in t:
@@ -103,8 +142,17 @@ def sample_prompt(rng, nouns: list[str], rec: dict) -> str:
         P = "to"
     if U not in MOTION and not t.startswith("{O_}"):
         P = f"and {rng.choice(PLACE)} {it} {P}"
-    s = t.format(G=G, g=G[0].lower() + G[1:], U=U, U_=U[0].upper() + U[1:], O=O, O_=O[0].upper() + O[1:], P=P, D=D,
-                 it=it)
+    s = t.format(
+        G=G,
+        g=G[0].lower() + G[1:],
+        U=U,
+        U_=U[0].upper() + U[1:],
+        O=object_name,
+        O_=object_name[0].upper() + object_name[1:],
+        P=P,
+        D=D,
+        it=it,
+    )
     return s
 
 
@@ -114,8 +162,10 @@ _CACHE: dict = {}
 
 def _evaluator_class(BR):
     """Bind target reward tracking to the selected asset pack's contact evaluator."""
+
     class TongPPEval(BR.BreadTongsEvaluator):
-        """bread -> bag evaluator over breads + catalogue objects (keys 50+i) into the 'bag' body (bag / tray / bowl)."""
+        """bread -> bag evaluator over breads + catalogue objects (keys 50+i) into the 'bag' body (bag / tray /
+        bowl)."""
 
         def __init__(self, objects=(), wrong_lift_mm=30.0, goal_name="bag", **kw):
             super().__init__(**kw)
@@ -185,16 +235,24 @@ def _evaluator_class(BR):
 
         def _metrics(self):
             metrics = super()._metrics()
-            metrics.update(failed=False, task_terminated=False, failures=[], incidents=list(self.failures),
-                           lift_eligible=dict(self.lift_eligible),
-                           reward_components=dict(lift=float(0.5 * sum(self.carried.values()) / len(self.targets)),
-                                                  placement=float(0.5 * sum(self.credited.values()) / len(self.targets))))
+            metrics.update(
+                failed=False,
+                task_terminated=False,
+                failures=[],
+                incidents=list(self.failures),
+                lift_eligible=dict(self.lift_eligible),
+                reward_components=dict(
+                    lift=float(0.5 * sum(self.carried.values()) / len(self.targets)),
+                    placement=float(0.5 * sum(self.credited.values()) / len(self.targets)),
+                ),
+            )
             return metrics
 
         def evaluate_model_data(self, m, d):
             result = super().evaluate_model_data(m, d)
-            return BR.TaskEvalResult(reward=result.reward, success=np.asarray([all(self.credited.values())]),
-                                     metrics=result.metrics)
+            return BR.TaskEvalResult(
+                reward=result.reward, success=np.asarray([all(self.credited.values())]), metrics=result.metrics
+            )
 
     return TongPPEval
 
@@ -206,6 +264,7 @@ def classes():
     import bread_reward as BR
     import bread_tasks as BT
     import pick_env as PE
+
     key = (id(PE), id(BR), id(BT))
     if key in _CACHE:
         return _CACHE[key]
@@ -250,20 +309,33 @@ def classes():
             if self.dest == "bag":
                 kw.setdefault("bag_model", "flex")
             else:
-                kw["bag_model"] = "rigid"         # no bag in the scene
+                kw["bag_model"] = "rigid"  # no bag in the scene
             self._rec_params()
             BT.BreadPlaceEnv.__init__(self, seed=seed, seeds_override=so, **kw)
             pr = self.params
             if nb == 0:
                 pr["breads"] = []
             tg = [dict(key=str(i), kind="bread", label=pr["breads"][i]["label"], body=f"bread{i}") for i in range(nb)]
-            tg += [dict(key=str(50 + i), kind="object", name=c["name"], cls=obj_class(c["name"]), body=b, pose=ps)
-                   for i, (b, c, ps) in enumerate(self.pp_objects) if i < len(self._tpool)]
-            ds = [dict(key=str(50 + i), name=c["name"], cls=obj_class(c["name"]), body=b, pose=ps)
-                  for i, (b, c, ps) in enumerate(self.pp_objects) if i >= len(self._tpool)]
-            pr["pick_place"] = dict(dest=self.dest, receptacle=self.rec, n_targets=k, n_breads=nb, targets=tg,
-                                    distractors=ds, streams={f: s for f, s in STREAMS.items()},
-                                    layout_attempts=self._layout_attempts)
+            tg += [
+                dict(key=str(50 + i), kind="object", name=c["name"], cls=obj_class(c["name"]), body=b, pose=ps)
+                for i, (b, c, ps) in enumerate(self.pp_objects)
+                if i < len(self._tpool)
+            ]
+            ds = [
+                dict(key=str(50 + i), name=c["name"], cls=obj_class(c["name"]), body=b, pose=ps)
+                for i, (b, c, ps) in enumerate(self.pp_objects)
+                if i >= len(self._tpool)
+            ]
+            pr["pick_place"] = dict(
+                dest=self.dest,
+                receptacle=self.rec,
+                n_targets=k,
+                n_breads=nb,
+                targets=tg,
+                distractors=ds,
+                streams={f: s for f, s in STREAMS.items()},
+                layout_attempts=self._layout_attempts,
+            )
             pr["pick"] = None
 
         # ---------------------------------------------------------------- receptacle draws (before the build)
@@ -272,18 +344,36 @@ def classes():
             if self.dest == "bag":
                 self.rec = dict(kind="bag")
             elif self.dest == "tray":
-                s = float(r.uniform(*TRAY2_SCALE)); col = str(r.choice([c for c in PALETTE if not (self.nb > 0 and c in ("lavender", "grey"))]))  # unlike the bread tray
-                self.rec = dict(kind="tray", body="bag", colour=col, scale=round(s, 4),
-                                a=round(BE.TRAY["a"] * s, 5), b=round(BE.TRAY["b"] * s, 5),
-                                bread_tray=self.nb > 0)
+                s = float(r.uniform(*TRAY2_SCALE))
+                col = str(
+                    r.choice([c for c in PALETTE if not (self.nb > 0 and c in ("lavender", "grey"))])
+                )  # unlike the bread tray
+                self.rec = dict(
+                    kind="tray",
+                    body="bag",
+                    colour=col,
+                    scale=round(s, 4),
+                    a=round(BE.TRAY["a"] * s, 5),
+                    b=round(BE.TRAY["b"] * s, 5),
+                    bread_tray=self.nb > 0,
+                )
             else:
-                i = int(r.integers(len(BOWL_NAMES))); s = float(r.uniform(*BOWL_SCALE))
+                i = int(r.integers(len(BOWL_NAMES)))
+                s = float(r.uniform(*BOWL_SCALE))
                 bw = _load_bowl(self.bowl_dir, i)
                 V = np.concatenate([bw[f"col{j}_V"] for j in range(int(bw["ncol"]))]) * s
                 self._bowl = bw
-                self.rec = dict(kind="bowl", body="bag", id=i, scan=BOWL_NAMES[i], name=BOWL_NAMES[i].split("_")[0],
-                                scale=round(s, 4), radius_m=round(float(np.hypot(V[:, 0], V[:, 1]).max()), 4),
-                                height_m=round(float(V[:, 2].max()), 4), mass_kg=round(float(bw["mass"]) * s ** 3, 4))
+                self.rec = dict(
+                    kind="bowl",
+                    body="bag",
+                    id=i,
+                    scan=BOWL_NAMES[i],
+                    name=BOWL_NAMES[i].split("_")[0],
+                    scale=round(s, 4),
+                    radius_m=round(float(np.hypot(V[:, 0], V[:, 1]).max()), 4),
+                    height_m=round(float(V[:, 2].max()), 4),
+                    mass_kg=round(float(bw["mass"]) * s**3, 4),
+                )
 
         def _rec_rect(self):
             if self.rec["kind"] == "tray":
@@ -388,7 +478,7 @@ def classes():
                 for k in ks:
                     self.rec[k] = round(self.rec[k] * f, 5)
                 if self.rec["kind"] == "bowl":
-                    self.rec["mass_kg"] = round(self.rec["mass_kg"] * f ** 3, 4)
+                    self.rec["mass_kg"] = round(self.rec["mass_kg"] * f**3, 4)
                 self.rec["shrunk"] = True
 
         def _place_rec(self, K):
@@ -397,9 +487,11 @@ def classes():
             x0, x1, y0, y1 = BE3.TABLE_XY
             c = CLAYOUT[self.rec["kind"]]
             cands = ([tuple(self.layout["bag"])] if self.layout else []) + [
-                tuple(float(rng.uniform(*c[k])) for k in ("x", "y", "yaw")) for _ in range(4000)]
+                tuple(float(rng.uniform(*c[k])) for k in ("x", "y", "yaw")) for _ in range(4000)
+            ]
             for x, y, yaw in cands:
-                Q = BE3._corners(rect, x, y, yaw); ctr = Q.mean(0)
+                Q = BE3._corners(rect, x, y, yaw)
+                ctr = Q.mean(0)
                 if Q[:, 0].min() < max(x0 + base["edge"], base["x_min"]) or Q[:, 0].max() > x1 - base["edge"]:
                     continue
                 if Q[:, 1].min() < y0 + base["edge"] or Q[:, 1].max() > y1 - base["edge"]:
@@ -447,8 +539,12 @@ def classes():
                         yaw = float(rng.uniform(-np.pi, np.pi))
                         cosine, sine = np.cos(yaw), np.sin(yaw)
                         Q = footprints[c["name"]] @ np.array([[cosine, sine], [-sine, cosine]]) + [x, y]
-                        if (Q[:, 0].min() < R["x"][0] or Q[:, 0].max() > R["x"][1]
-                                or Q[:, 1].min() < R["y"][0] or Q[:, 1].max() > R["y"][1]):
+                        if (
+                            Q[:, 0].min() < R["x"][0]
+                            or Q[:, 0].max() > R["x"][1]
+                            or Q[:, 1].min() < R["y"][0]
+                            or Q[:, 1].max() > R["y"][1]
+                        ):
                             continue
                         db = [float(np.hypot(x - bx, y - by)) for bx, by in BE3.ARM_BASES]
                         if min(db) - r < R["base_clear"] or min(db) > R["reach"]:
@@ -457,14 +553,18 @@ def classes():
                             continue
                         if any(BE3._overlap(Q, P, R["gap"]) for P in occupied):
                             continue
-                        out.append((c, (x, y), yaw)); occupied.append(Q); nd += (not tgt); break
+                        out.append((c, (x, y), yaw))
+                        occupied.append(Q)
+                        nd += not tgt
+                        break
                     else:
                         if tgt:
-                            ok = False; break
+                            ok = False
+                            break
                 if ok:
-                    if len(out) < len(self._tpool) + self.n_dis:   # keep the record honest: drop unplaced distractors
+                    if len(out) < len(self._tpool) + self.n_dis:  # keep the record honest: drop unplaced distractors
                         self.n_dis = len(out) - len(self._tpool)
-                    self._dpool = [c for c, _, _ in out[len(self._tpool):]]
+                    self._dpool = [c for c, _, _ in out[len(self._tpool) :]]
                     return out
             raise _PlacementError("pick_place: could not place the target objects")
 
@@ -473,62 +573,125 @@ def classes():
             T, t2 = BE.TRAY, self.rec
             a, b, W, s2 = t2["a"], t2["b"], T["wall"], t2["scale"] ** 2
             TVv, TFv = BE.VM.tray_mesh(a, b, T["floor"], T["rim"])
-            spec.add_mesh(name="pp_tray_vis", uservert=np.asarray(TVv, float).ravel(), userface=np.asarray(TFv, int).ravel())
+            spec.add_mesh(
+                name="pp_tray_vis", uservert=np.asarray(TVv, float).ravel(), userface=np.asarray(TFv, int).ravel()
+            )
             spec.add_material(name="pp_tray_m", rgba=list(PALETTE[t2["colour"]]) + [1.0], specular=0.08, shininess=0.15)
             body = spec.worldbody.add_body(name="bag", pos=[x, y, BE.TABLE_Z], quat=BE._qyaw(yaw))
             body.add_freejoint()
             G = mujoco.mjtGeom
-            body.add_geom(name="pp_tray_vis", type=G.mjGEOM_MESH, meshname="pp_tray_vis", material="pp_tray_m", contype=0,
-                          conaffinity=0, group=1, mass=0)
+            body.add_geom(
+                name="pp_tray_vis",
+                type=G.mjGEOM_MESH,
+                meshname="pp_tray_vis",
+                material="pp_tray_m",
+                contype=0,
+                conaffinity=0,
+                group=1,
+                mass=0,
+            )
             kw = dict(type=G.mjGEOM_BOX, group=3, rgba=[0, 0, 0, 0], friction=[0.8, 0.01, 0.001])
-            body.add_geom(name="pp_tray_floor", size=[a, b, T["floor"] / 2], pos=[0, 0, T["floor"] / 2],
-                          mass=T["mass"] * 0.6 * s2, **kw)
-            for i, (px, py, sx, sy) in enumerate([(a - W, 0, W, b), (-a + W, 0, W, b), (0, b - W, a, W), (0, -b + W, a, W)]):
-                body.add_geom(name=f"pp_tray_rim{i}", size=[sx, sy, T["rim"] / 2], pos=[px, py, T["rim"] / 2],
-                              mass=T["mass"] * 0.1 * s2, **kw)
+            body.add_geom(
+                name="pp_tray_floor",
+                size=[a, b, T["floor"] / 2],
+                pos=[0, 0, T["floor"] / 2],
+                mass=T["mass"] * 0.6 * s2,
+                **kw,
+            )
+            for i, (px, py, sx, sy) in enumerate(
+                [(a - W, 0, W, b), (-a + W, 0, W, b), (0, b - W, a, W), (0, -b + W, a, W)]
+            ):
+                body.add_geom(
+                    name=f"pp_tray_rim{i}",
+                    size=[sx, sy, T["rim"] / 2],
+                    pos=[px, py, T["rim"] / 2],
+                    mass=T["mass"] * 0.1 * s2,
+                    **kw,
+                )
 
         def _add_bowl(self, spec, x, y, yaw):
             bw, s = self._bowl, self.rec["scale"]
             body = spec.worldbody.add_body(name="bag", pos=[x, y, BE.TABLE_Z + 0.0005], quat=BE._qyaw(yaw))
             body.add_freejoint()
             body.explicitinertial = True
-            body.mass = float(bw["mass"]) * s ** 3
+            body.mass = float(bw["mass"]) * s**3
             body.ipos = np.asarray(bw["ipos"], float).ravel() * s
             body.iquat = np.asarray(bw["iquat"], float).ravel()
-            body.inertia = np.asarray(bw["inertia"], float).ravel() * s ** 5
+            body.inertia = np.asarray(bw["inertia"], float).ravel() * s**5
             G = mujoco.mjtGeom
             for j in range(int(bw["nvis"])):
-                V = bw[f"vis{j}_V"].astype(float) * s; F = bw[f"vis{j}_F"].astype(int); uv = bw[f"vis{j}_uv"].astype(float)
-                img = bw[f"vis{j}_img"]; nm = f"pp_bowl_vis{j}"
+                V = bw[f"vis{j}_V"].astype(float) * s
+                F = bw[f"vis{j}_F"].astype(int)
+                uv = bw[f"vis{j}_uv"].astype(float)
+                img = bw[f"vis{j}_img"]
+                nm = f"pp_bowl_vis{j}"
                 mkw = dict(name=nm, uservert=V.ravel(), userface=F.ravel())
                 if img.size:
                     mkw.update(usertexcoord=uv.reshape(-1, 2).ravel(), userfacetexcoord=np.arange(3 * len(F)))
                     im = np.ascontiguousarray(img[:, :, :3].astype(np.uint8))
-                    t = spec.add_texture(name=f"{nm}_t", type=mujoco.mjtTexture.mjTEXTURE_2D, width=im.shape[1],
-                                         height=im.shape[0], nchannel=3)
+                    t = spec.add_texture(
+                        name=f"{nm}_t",
+                        type=mujoco.mjtTexture.mjTEXTURE_2D,
+                        width=im.shape[1],
+                        height=im.shape[0],
+                        nchannel=3,
+                    )
                     t.data = im.tobytes()
                 spec.add_mesh(**mkw)
-                m_ = spec.add_material(name=f"{nm}_m", rgba=[float(c) for c in np.asarray(bw[f"vis{j}_rgba"]).ravel()[:4]],
-                                       specular=0.15, shininess=0.3)
+                m_ = spec.add_material(
+                    name=f"{nm}_m",
+                    rgba=[float(c) for c in np.asarray(bw[f"vis{j}_rgba"]).ravel()[:4]],
+                    specular=0.15,
+                    shininess=0.3,
+                )
                 if img.size:
-                    tx = [""] * len(m_.textures); tx[int(mujoco.mjtTextureRole.mjTEXROLE_RGB)] = f"{nm}_t"; m_.textures = tx
-                body.add_geom(name=nm, type=G.mjGEOM_MESH, meshname=nm, material=f"{nm}_m", contype=0, conaffinity=0,
-                              group=2, mass=0)
+                    tx = [""] * len(m_.textures)
+                    tx[int(mujoco.mjtTextureRole.mjTEXROLE_RGB)] = f"{nm}_t"
+                    m_.textures = tx
+                body.add_geom(
+                    name=nm,
+                    type=G.mjGEOM_MESH,
+                    meshname=nm,
+                    material=f"{nm}_m",
+                    contype=0,
+                    conaffinity=0,
+                    group=2,
+                    mass=0,
+                )
             fr = [float(v) for v in np.asarray(bw["friction"]).ravel()]
             for j in range(int(bw["ncol"])):
                 nm = f"pp_bowl_col{j}"
-                spec.add_mesh(name=nm, uservert=(bw[f"col{j}_V"].astype(float) * s).ravel(),
-                              userface=bw[f"col{j}_F"].astype(int).ravel())
-                body.add_geom(name=nm, type=G.mjGEOM_MESH, meshname=nm, group=3, rgba=[0, 0, 0, 0],
-                              condim=int(bw["condim"]), friction=fr, solref=[0.01, 1], solimp=[0.9, 0.95, 0.001, 0.5, 2],
-                              mass=0)
+                spec.add_mesh(
+                    name=nm,
+                    uservert=(bw[f"col{j}_V"].astype(float) * s).ravel(),
+                    userface=bw[f"col{j}_F"].astype(int).ravel(),
+                )
+                body.add_geom(
+                    name=nm,
+                    type=G.mjGEOM_MESH,
+                    meshname=nm,
+                    group=3,
+                    rgba=[0, 0, 0, 0],
+                    condim=int(bw["condim"]),
+                    friction=fr,
+                    solref=[0.01, 1],
+                    solimp=[0.9, 0.95, 0.001, 0.5, 2],
+                    mass=0,
+                )
 
     TongPPEval = _evaluator_class(BR)
 
     class TongPickPlaceTask(BT.BreadTask):
         def __init__(self, seed=0, robot="linear", substeps=25, max_seconds=60.0, eval_kw=None, **env_kw):
-            super().__init__(task="place", seed=seed, robot=robot, substeps=substeps, max_seconds=max_seconds,
-                             eval_kw=eval_kw, **env_kw)
+            super().__init__(
+                task="place",
+                seed=seed,
+                robot=robot,
+                substeps=substeps,
+                max_seconds=max_seconds,
+                eval_kw=eval_kw,
+                **env_kw,
+            )
             self.task = "pick_place"
 
         def reset(self, seed=None):
@@ -539,10 +702,12 @@ def classes():
             self._act = [m.actuator(i).name for i in range(m.nu)]
             self.action_names = list(self._act)
             self.action_low, self.action_high = m.actuator_ctrlrange[:, 0].copy(), m.actuator_ctrlrange[:, 1].copy()
-            self._jq = []; self._jv = []
+            self._jq = []
+            self._jv = []
             for a in self._act:
                 j = m.actuator_trnid[m.actuator(a).id, 0]
-                self._jq.append(m.jnt_qposadr[j]); self._jv.append(m.jnt_dofadr[j])
+                self._jq.append(m.jnt_qposadr[j])
+                self._jv.append(m.jnt_dofadr[j])
             self._setup_gripper(m)
             from abc_sim.config import get_i2rt_sim_config
 
@@ -568,16 +733,27 @@ def classes():
             pp = self.env.params["pick_place"]
             objs = [(t["key"], t["body"]) for t in pp["targets"] if t["kind"] == "object"]
             objs += [(o["key"], o["body"]) for o in pp["distractors"]]
-            self.eval_args = dict(self.eval_kw, targets=[t["key"] for t in pp["targets"]], objects=objs,
-                                  bag_half=self.env.goal_half(),
-                                  goal_name="bag" if pp["dest"] == "bag" else "receptacle")
-            self.directive = dict(task="pick_place", dest=pp["dest"], receptacle=dict(pp["receptacle"]),
-                                  targets=[t.get("label") or t.get("name") for t in pp["targets"]],
-                                  target_keys=[t["key"] for t in pp["targets"]],
-                                  distractors=[o["name"] for o in pp["distractors"]], n_targets=pp["n_targets"])
-            self.evaluator = TongPPEval(**self.eval_args); self.evaluator._bind(m)
+            self.eval_args = dict(
+                self.eval_kw,
+                targets=[t["key"] for t in pp["targets"]],
+                objects=objs,
+                bag_half=self.env.goal_half(),
+                goal_name="bag" if pp["dest"] == "bag" else "receptacle",
+            )
+            self.directive = dict(
+                task="pick_place",
+                dest=pp["dest"],
+                receptacle=dict(pp["receptacle"]),
+                targets=[t.get("label") or t.get("name") for t in pp["targets"]],
+                target_keys=[t["key"] for t in pp["targets"]],
+                distractors=[o["name"] for o in pp["distractors"]],
+                n_targets=pp["n_targets"],
+            )
+            self.evaluator = TongPPEval(**self.eval_args)
+            self.evaluator._bind(m)
             self.evaluator.after_reset(m, d)
-            self.t0 = float(d.time); self.n_steps = 0
+            self.t0 = float(d.time)
+            self.n_steps = 0
             self.last = self.evaluator.evaluate_model_data(m, d)
             return self._obs()
 

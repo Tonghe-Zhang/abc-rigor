@@ -286,6 +286,9 @@ class ShapedMultiDrawerSearchEvaluator(MultiDrawerSearchTargetInBinEvaluator):
     standard scene). All first openings in one observation use the target and
     opening history from before that observation. Replay must supply the same
     chronological observations; a final qpos snapshot cannot recover history.
+    Reopening a credited drawer permanently removes its exploration credit unless
+    that drawer contains the currently requested target. A drawer must close below
+    quarter travel before another opening counts; threshold chatter is not a reopen.
     """
 
     def __init__(self, **kwargs: Any) -> None:
@@ -322,12 +325,16 @@ class ShapedMultiDrawerSearchEvaluator(MultiDrawerSearchTargetInBinEvaluator):
     def reset(self, *, nworld: int = 1) -> None:
         super().reset(nworld=nworld)
         self._opened_drawers = np.zeros((nworld, len(self._drawer_qpos_addrs)), dtype=bool)
+        self._credited_drawers = np.zeros_like(self._opened_drawers)
+        self._revoked_drawer_credit = np.zeros_like(self._opened_drawers)
+        self._issued_opening_credits = np.zeros(nworld, dtype=np.int32)
         self._credited_openings = np.zeros(nworld, dtype=np.int32)
         self._previous_open = np.zeros_like(self._opened_drawers)
         self._observed_targets = np.zeros((nworld, len(self._target_drawer_indices)), dtype=bool)
         self._recall_eligible = np.zeros(nworld, dtype=bool)
         self._wrong_recall_drawers = np.zeros_like(self._opened_drawers)
         self._first_retrieval_credit = np.zeros(nworld)
+        self._first_retrieval_credited_drawers = np.zeros_like(self._opened_drawers)
         self._recall_first_search_recorded = np.zeros(nworld, dtype=bool)
         self._recall_correct_first = np.zeros(nworld, dtype=bool)
         self._second_requested_at = np.full(nworld, np.nan)
@@ -367,10 +374,19 @@ class ShapedMultiDrawerSearchEvaluator(MultiDrawerSearchTargetInBinEvaluator):
         indices = np.minimum(self._completed_target_count, target_count - 1)
         target_drawers = np.asarray(self._target_drawer_indices)[indices]
         eligible = active & ~self._opened_drawers[np.arange(self._nworld), target_drawers]
-        opened = qpos_batch[:, self._drawer_qpos_addrs] >= self._drawer_open_thresholds
+        travel = qpos_batch[:, self._drawer_qpos_addrs]
+        opened = np.where(
+            self._previous_open,
+            travel > 0.5 * self._drawer_open_thresholds,
+            travel >= self._drawer_open_thresholds,
+        )
         newly_opened = opened & ~self._previous_open
         recall_active = (self._completed_target_count == 1) & self._recall_eligible
         wrong = np.arange(opened.shape[1])[None, :] != target_drawers[:, None]
+        revoke = newly_opened & self._credited_drawers & wrong & active[:, None]
+        self._credited_drawers &= ~revoke
+        self._revoked_drawer_credit |= revoke
+        self._first_retrieval_credit -= 0.05 * (revoke & self._first_retrieval_credited_drawers).sum(axis=1)
         first_search = recall_active & ~self._recall_first_search_recorded & newly_opened.any(axis=1)
         self._recall_correct_first[first_search] = (
             newly_opened[np.arange(self._nworld), target_drawers] & ~(newly_opened & wrong).any(axis=1)
@@ -379,7 +395,12 @@ class ShapedMultiDrawerSearchEvaluator(MultiDrawerSearchTargetInBinEvaluator):
         self._wrong_recall_drawers |= newly_opened & wrong & recall_active[:, None]
         self._previous_open = opened.copy()
         first_openings = opened & ~self._opened_drawers
-        self._credited_openings = np.minimum(4, self._credited_openings + eligible * first_openings.sum(axis=1))
+        candidates = first_openings & eligible[:, None]
+        # Simultaneous first openings consume the episode budget in drawer order.
+        credits = candidates & (candidates.cumsum(axis=1) <= (4 - self._issued_opening_credits)[:, None])
+        self._credited_drawers |= credits
+        self._issued_opening_credits += credits.sum(axis=1).astype(np.int32)
+        self._credited_openings = self._credited_drawers.sum(axis=1).astype(np.int32)
         self._opened_drawers |= opened
         result = super().evaluate_qpos_batch(qpos_batch)
         bonus = 0.05 * self._credited_openings
@@ -388,6 +409,7 @@ class ShapedMultiDrawerSearchEvaluator(MultiDrawerSearchTargetInBinEvaluator):
         if target_count >= 2:
             self._recall_eligible[second_requested] = self._observed_targets[second_requested, 1]
             self._first_retrieval_credit[second_requested] = 0.75 / target_count + bonus[second_requested]
+            self._first_retrieval_credited_drawers[second_requested] = self._credited_drawers[second_requested]
         wrong_count = self._wrong_recall_drawers.sum(axis=1)
         penalty = np.minimum(
             np.minimum(0.10 * wrong_count, 0.30),
@@ -402,6 +424,9 @@ class ShapedMultiDrawerSearchEvaluator(MultiDrawerSearchTargetInBinEvaluator):
                 "retrieval_reward": result.reward,
                 "drawer_opening_bonus": bonus,
                 "credited_drawer_openings": self._credited_openings.copy(),
+                "credited_drawers": self._credited_drawers.copy(),
+                "revoked_drawer_credit": self._revoked_drawer_credit.copy(),
+                "revoked_drawer_credit_count": self._revoked_drawer_credit.sum(axis=1),
                 "opened_drawer_count": self._opened_drawers.sum(axis=1),
                 "opened_drawers": self._opened_drawers.copy(),
                 "recall_prior_exposure": self._recall_eligible.copy(),

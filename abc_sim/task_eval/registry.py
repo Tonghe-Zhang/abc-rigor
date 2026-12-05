@@ -36,9 +36,11 @@ from abc_sim.task_eval.pour import PourBeadsInContainerEvaluator
 from abc_sim.task_eval.put_relative import PutRelativeEvaluator
 from abc_sim.task_eval.rl_conveyor import RLConveyorEvaluator
 from abc_sim.task_eval.shape_matching import ShapeMatchingEvaluator
+from abc_sim.task_eval.shell_game import ShellGameEvaluator
 from abc_sim.task_eval.spell import SpellWordEvaluator
 from abc_sim.task_eval.spelling_placement import FreePlacementSpellingEvaluator
 from abc_sim.task_eval.spelling_placement_v2 import SpellingPlacementV2Evaluator
+from abc_sim.task_eval.sticky_note import StickyNoteEvaluator
 from abc_sim.task_eval.sweep import SweepAwayEvaluator
 from abc_sim.task_specs import SimTaskSpec, maybe_get_task_spec
 
@@ -46,6 +48,8 @@ TaskEvaluatorFactory: TypeAlias = type[TaskEvaluator]
 
 
 _TASK_EVALUATORS: dict[str, TaskEvaluatorFactory] = {
+    "shell_game": ShellGameEvaluator,
+    "sticky_note_instruction": StickyNoteEvaluator,
     "marker_drawer": MarkerDrawerEvaluator,
     "rl_grab_clutter": InterruptedClutterEvaluator,
     "rl_put_relative": InterruptedRelativeEvaluator,

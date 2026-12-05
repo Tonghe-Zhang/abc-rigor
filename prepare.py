@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import tyro
-
 from abc_minimal.config import default_cache_root
 
 DATA_BASE = "https://abc-data.timehorizons.org"
@@ -32,7 +31,7 @@ HTTP_HEADERS = {"User-Agent": "abc-prepare/1.0"}
 REPO_ROOT = Path(__file__).resolve().parent
 
 SMALL_FILES = [
-    ("misc/norm_stats.json",                                "norm_stats.json"),
+    ("misc/norm_stats.json", "norm_stats.json"),
 ]
 
 PREVIEW_TAR = "dataset/dataset_preview/bottles_in_bin_preview.tar"
@@ -112,6 +111,8 @@ SIM_TASK_PACKAGES = {
     "lift_bottles_upright": ("task_water_bottles", "task_grab_clutter"),
     "dishrack": ("task_dishrack",),
     "mug_flip": ("mug", "tray", "task_mug_flip"),
+    "shell_game": (),
+    "sticky_note_instruction": (),
     "sweep": ("brush_flat", "dustpan", "garbage_can", "paper_ball"),
     "inhand_transfer": ("task_inhand_transfer", "assets_robocasa"),
     "grab_clutter": ("task_grab_clutter", "task_bins"),
@@ -181,9 +182,7 @@ SCENE_DATASET_TASKS = {
 }
 # Reverse of the above. Lets an exact dataset task name find its scene (and so its asset
 # packages) without the manifest, which matters before the release is published.
-DATASET_TASK_SCENES = {
-    task: scene for scene, tasks in SCENE_DATASET_TASKS.items() for task in tasks
-}
+DATASET_TASK_SCENES = {task: scene for scene, tasks in SCENE_DATASET_TASKS.items() for task in tasks}
 
 # assets_robocasa ships only a fetch script; the object packs themselves come straight from
 # RoboCasa's public Box mirror, so they are opt-in. Measured 2026-08-12: 2.8 GB of zips that
@@ -257,10 +256,7 @@ class PrepareConfig:
     ] = False
     sim_task: Annotated[
         tuple[str, ...],
-        tyro.conf.arg(
-            help="Install just the assets these sim tasks need, space-separated. "
-            "Skips the dataset."
-        ),
+        tyro.conf.arg(help="Install just the assets these sim tasks need, space-separated. Skips the dataset."),
     ] = ()
     sim_asset_source: Annotated[
         str | None,
@@ -374,7 +370,10 @@ def _progress(prefix, done, total, start, *, end=False):
     if total:
         frac = min(done / total, 1.0)
         eta = (total - done) / rate if rate > 0 else None
-        line = f"{prefix} {_bar(frac)} {frac*100:5.1f}%  {_fmt_bytes(done)}/{_fmt_bytes(total)}  {_fmt_bytes(rate)}/s  ETA {_fmt_eta(eta)}"
+        line = (
+            f"{prefix} {_bar(frac)} {frac * 100:5.1f}%  {_fmt_bytes(done)}/{_fmt_bytes(total)}  "
+            f"{_fmt_bytes(rate)}/s  ETA {_fmt_eta(eta)}"
+        )
     else:
         line = f"{prefix} {_fmt_bytes(done)}  {_fmt_bytes(rate)}/s"
     cols = shutil.get_terminal_size((100, 24)).columns
@@ -404,9 +403,7 @@ def download(key, dst, max_attempts=5):
     download_url(f"{DATA_BASE}/{key}", dst, max_attempts=max_attempts)
 
 
-def download_url(
-    url, dst, *, expected=None, require_size=True, max_attempts=5, headers=None, label=None
-):
+def download_url(url, dst, *, expected=None, require_size=True, max_attempts=5, headers=None, label=None):
     """Download URL to dst, retrying and resuming verified partial bodies.
 
     ``expected`` skips the HEAD request when the size is already known. Hosts that
@@ -426,7 +423,7 @@ def download_url(
             raise RuntimeError(f"object not found: {url}")
     label = label or dst.name
     if expected and dst.exists() and dst.stat().st_size == expected:
-        print(f"[skip] {label} ({expected/1e6:.1f} MB)")
+        print(f"[skip] {label} ({expected / 1e6:.1f} MB)")
         return
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(dst.name + ".part")
@@ -474,9 +471,7 @@ def download_url(
                 expected = response_size or None
 
             with resp, open(tmp, mode) as out:
-                done = _stream(
-                    resp, out, done, expected, prefix, transfer_start
-                )
+                done = _stream(resp, out, done, expected, prefix, transfer_start)
         except (
             urllib.error.URLError,
             http.client.HTTPException,
@@ -489,8 +484,10 @@ def download_url(
                 raise  # auth/not-found are not transient
             if attempt == max_attempts:
                 raise
-            print(f"\n[retry {attempt}/{max_attempts}] {label}: {e}; "
-                  f"resuming from {tmp.stat().st_size if tmp.exists() else 0} bytes")
+            print(
+                f"\n[retry {attempt}/{max_attempts}] {label}: {e}; "
+                f"resuming from {tmp.stat().st_size if tmp.exists() else 0} bytes"
+            )
             continue
         actual = tmp.stat().st_size
         if expected is None or actual == expected:
@@ -498,12 +495,8 @@ def download_url(
             tmp.replace(dst)
             return
         if attempt == max_attempts:
-            raise RuntimeError(
-                f"{label}: got {actual} bytes, expected {expected} after "
-                f"{max_attempts} attempts"
-            )
-        print(f"\n[retry {attempt}/{max_attempts}] {label}: got {actual}/{expected} "
-              "bytes; resuming")
+            raise RuntimeError(f"{label}: got {actual} bytes, expected {expected} after {max_attempts} attempts")
+        print(f"\n[retry {attempt}/{max_attempts}] {label}: got {actual}/{expected} bytes; resuming")
 
 
 def _stream(resp, out, done, expected, prefix, start):
@@ -615,10 +608,7 @@ def fetch_pretrained(cache, config: PrepareConfig):
     download(PRETRAINED_META_KEY, meta_dst)
     meta = json.loads(meta_dst.read_text())
     if meta.get("format") != PRETRAINED_META_FORMAT:
-        raise RuntimeError(
-            f"{meta_dst.name}: expected format {PRETRAINED_META_FORMAT}, "
-            f"got {meta.get('format')!r}"
-        )
+        raise RuntimeError(f"{meta_dst.name}: expected format {PRETRAINED_META_FORMAT}, got {meta.get('format')!r}")
 
     tasks = tuple(meta.get("sim_prompt_map", {}))
     if tasks:
@@ -631,7 +621,7 @@ def fetch_pretrained(cache, config: PrepareConfig):
             raise SystemExit(1)
 
     dst = cache / PRETRAINED_DST
-    print(f"[pretrained] {PRETRAINED_KEY} ({meta['bytes']/1e9:.1f} GB)")
+    print(f"[pretrained] {PRETRAINED_KEY} ({meta['bytes'] / 1e9:.1f} GB)")
     download_url(f"{DATA_BASE}/{PRETRAINED_KEY}", dst, expected=meta["bytes"])
     verify_sha256(dst, meta["sha256"], PRETRAINED_DST)
     print(f"[pretrained] sha256 ok, step {meta['step']}, licence {meta['license']}")
@@ -647,13 +637,8 @@ def fetch_pretrained(cache, config: PrepareConfig):
         for task in tasks:
             print(f"  {task}")
         print("[pretrained] replace TASK below with one of the task names above:")
-        print(
-            f"[eval] uv run eval_policy.py --checkpoint {display_dst} --task TASK "
-            "--num-worlds 20"
-        )
-        print(
-            f"[viz] uv run viz_policy.py --sim.checkpoint {display_dst} --sim.task TASK"
-        )
+        print(f"[eval] uv run eval_policy.py --checkpoint {display_dst} --task TASK --num-worlds 20")
+        print(f"[viz] uv run viz_policy.py --sim.checkpoint {display_dst} --sim.task TASK")
 
 
 def _load_checkpoint_metadata(key, dst):
@@ -662,10 +647,7 @@ def _load_checkpoint_metadata(key, dst):
     download(key, dst)
     meta = json.loads(dst.read_text())
     if meta.get("format") != PRETRAINED_META_FORMAT:
-        raise RuntimeError(
-            f"{dst.name}: expected format {PRETRAINED_META_FORMAT}, "
-            f"got {meta.get('format')!r}"
-        )
+        raise RuntimeError(f"{dst.name}: expected format {PRETRAINED_META_FORMAT}, got {meta.get('format')!r}")
     for field in ("uri", "bytes", "sha256", "step"):
         if field not in meta:
             raise RuntimeError(f"{dst.name}: checkpoint metadata has no {field!r} field")
@@ -692,8 +674,7 @@ def _vla_sim_prompt_map(cache, release, meta):
         return {}
     if meta.get("training_mixture") != release["training_mixture"]:
         raise RuntimeError(
-            "refusing to borrow sim prompts for an unexpected VLA training mixture: "
-            f"{meta.get('training_mixture')!r}"
+            f"refusing to borrow sim prompts for an unexpected VLA training mixture: {meta.get('training_mixture')!r}"
         )
 
     prompt_meta_dst = cache / Path(prompt_meta_key).name
@@ -718,14 +699,9 @@ def fetch_vla_pretrained(cache, config: PrepareConfig):
     meta = _load_checkpoint_metadata(meta_key, meta_dst)
     expected_uri = f"{DATA_BASE}/{key_prefix}/{step}.pt"
     if meta["uri"] != expected_uri:
-        raise RuntimeError(
-            f"{meta_dst.name}: expected checkpoint URI {expected_uri!r}, "
-            f"got {meta['uri']!r}"
-        )
+        raise RuntimeError(f"{meta_dst.name}: expected checkpoint URI {expected_uri!r}, got {meta['uri']!r}")
     if int(meta["step"]) != step:
-        raise RuntimeError(
-            f"{meta_dst.name}: expected release step {step}, got {meta['step']!r}"
-        )
+        raise RuntimeError(f"{meta_dst.name}: expected release step {step}, got {meta['step']!r}")
 
     prompt_map = _vla_sim_prompt_map(cache, release, meta)
     if prompt_map and "sim_prompt_map" not in meta:
@@ -749,13 +725,10 @@ def fetch_vla_pretrained(cache, config: PrepareConfig):
         if prepare_sim(asset_config):
             raise SystemExit(1)
 
-    print(f"[pretrained-vla] {meta['uri']} ({meta['bytes']/1e9:.1f} GB)")
+    print(f"[pretrained-vla] {meta['uri']} ({meta['bytes'] / 1e9:.1f} GB)")
     download_url(meta["uri"], dst, expected=meta["bytes"])
     verify_sha256(dst, meta["sha256"], dst.name)
-    print(
-        f"[pretrained-vla] sha256 ok, family {family}, release step {step}, "
-        f"licence {meta.get('license', '?')}"
-    )
+    print(f"[pretrained-vla] sha256 ok, family {family}, release step {step}, licence {meta.get('license', '?')}")
     for note in meta.get("license_notes", ()):
         print(f"[pretrained-vla] {note}")
 
@@ -773,10 +746,7 @@ def fetch_vla_pretrained(cache, config: PrepareConfig):
         for task in tasks:
             print(f"  {task}")
         print("[pretrained-vla] replace TASK below with one of the task names above:")
-        print(
-            f"[eval] uv run eval_policy.py --checkpoint {display_dst} --task TASK "
-            "--num-worlds 20"
-        )
+        print(f"[eval] uv run eval_policy.py --checkpoint {display_dst} --task TASK --num-worlds 20")
         print(f"[viz] uv run viz_policy.py --sim.checkpoint {display_dst} --sim.task TASK")
     else:
         print(
@@ -796,10 +766,8 @@ def fetch_dagger_checkpoints(cache, names):
     """Download DAgger checkpoints and print the deploy command each was run with."""
     for name in names:
         dst = cache / "dagger" / f"{name}.pt"
-        meta = _load_checkpoint_metadata(
-            f"{DAGGER_KEY_PREFIX}/{name}.json", dst.with_suffix(".json")
-        )
-        print(f"[dagger] {meta['uri']} ({meta['bytes']/1e9:.1f} GB)")
+        meta = _load_checkpoint_metadata(f"{DAGGER_KEY_PREFIX}/{name}.json", dst.with_suffix(".json"))
+        print(f"[dagger] {meta['uri']} ({meta['bytes'] / 1e9:.1f} GB)")
         download_url(meta["uri"], dst, expected=meta["bytes"])
         verify_sha256(dst, meta["sha256"], dst.name)
         print(f"[dagger] sha256 ok, step {meta['step']}, licence {meta['license']}")
@@ -822,11 +790,7 @@ def sha256_file(path):
 def verify_sha256(path, expected, label):
     actual = sha256_file(path)
     if actual != expected:
-        raise RuntimeError(
-            f"{label}: sha256 mismatch for {path}\n"
-            f"  expected {expected}\n"
-            f"  actual   {actual}"
-        )
+        raise RuntimeError(f"{label}: sha256 mismatch for {path}\n  expected {expected}\n  actual   {actual}")
 
 
 def check_members(dest, names):
@@ -852,9 +816,7 @@ def load_sim_manifest():
     """Return manifest packages keyed by name, in manifest order."""
     manifest = json.loads(SIM_MANIFEST.read_text())
     if manifest.get("format") != SIM_MANIFEST_FORMAT:
-        raise RuntimeError(
-            f"unexpected manifest format in {SIM_MANIFEST}: {manifest.get('format')!r}"
-        )
+        raise RuntimeError(f"unexpected manifest format in {SIM_MANIFEST}: {manifest.get('format')!r}")
     return {pkg["name"]: pkg for pkg in manifest["packages"]}
 
 
@@ -917,19 +879,13 @@ def print_sim_summary(
     consequence="any scene that needs their meshes will fail to load",
 ):
     """Report every package once. A single unpublished tarball must not hide in scrollback."""
-    print(
-        f"\n[{label}] {len(installed)} installed, {len(skipped)} already present, "
-        f"{len(failed)} failed"
-    )
+    print(f"\n[{label}] {len(installed)} installed, {len(skipped)} already present, {len(failed)} failed")
     if not failed:
         return
     width = max(len(name) for name, _ in failed)
     for name, reason in failed:
         print(f"  FAILED  {name:{width}s}  {reason}")
-    print(
-        f"[error] {len(failed)} {noun}(s) did not install; {consequence}. "
-        "Re-run to retry just those."
-    )
+    print(f"[error] {len(failed)} {noun}(s) did not install; {consequence}. Re-run to retry just those.")
 
 
 def fetch_robocasa_packs():
@@ -937,10 +893,7 @@ def fetch_robocasa_packs():
     ROBOCASA_DIR.mkdir(parents=True, exist_ok=True)
     pending = [pack for pack, _ in ROBOCASA_PACKS if not (ROBOCASA_DIR / pack).is_dir()]
     if pending:
-        print(
-            f"[robocasa] fetching {', '.join(pending)} from utexas.box.com "
-            "(2.8 GB, unpacks to 7.5 GB)"
-        )
+        print(f"[robocasa] fetching {', '.join(pending)} from utexas.box.com (2.8 GB, unpacks to 7.5 GB)")
     for pack, pack_id in ROBOCASA_PACKS:
         dest = ROBOCASA_DIR / pack
         if dest.is_dir():
@@ -968,9 +921,7 @@ def resolve_sim_task(name):
     try:
         from abc_sim.task_specs import get_task_spec
     except ImportError as e:
-        raise SystemExit(
-            f"error: unknown --sim-task {name!r} (abc_sim is not importable: {e})"
-        ) from None
+        raise SystemExit(f"error: unknown --sim-task {name!r} (abc_sim is not importable: {e})") from None
     try:
         return get_task_spec(name).env_task
     except KeyError:
@@ -1024,9 +975,7 @@ def fetch_sim_data_manifest(cache, *, force=False):
                 raw = resp.read()
         except urllib.error.HTTPError as e:
             if e.code == 404:
-                raise RuntimeError(
-                    f"no sim_224 manifest at <{url}> yet; the release is still uploading"
-                ) from None
+                raise RuntimeError(f"no sim_224 manifest at <{url}> yet; the release is still uploading") from None
             raise
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(raw)
@@ -1094,11 +1043,7 @@ def sim_data_installed(cache, task_name, task):
     marker = cache / SIM_DATA_MARKER_DIR / f"{task_name}.sha256"
     if not marker.exists() or marker.read_text().strip() != task["sha256"]:
         return False
-    return all(
-        (cache / f"{split}_sim").is_dir()
-        for split, count in task["episodes"].items()
-        if count
-    )
+    return all((cache / f"{split}_sim").is_dir() for split, count in task["episodes"].items() if count)
 
 
 def install_sim_data(task_name, task, cache):
@@ -1159,17 +1104,14 @@ def print_sim_checkpoint_list(manifest, *, label="sim-checkpoint"):
     print(f"[{label}] {len(tasks)} task(s), generated {manifest.get('generated', '?')}")
     for name, task in tasks.items():
         rec = str(task["recommended_step"])
-        steps = ",".join(
-            s + ("*" if s == rec else "") for s in sorted(task["checkpoints"], key=int)
-        )
+        steps = ",".join(s + ("*" if s == rec else "") for s in sorted(task["checkpoints"], key=int))
         scores = [
-            e for label, e in task["evals"].items()
-            if label.split("_")[0] == rec and e.get("num_success") is not None
+            e for label, e in task["evals"].items() if label.split("_")[0] == rec and e.get("num_success") is not None
         ]
         best = (
-            "+".join(str(e["num_success"]) for e in scores)
-            + f"/{sum(e['num_worlds'] for e in scores)}"
-            if scores else "?"
+            "+".join(str(e["num_success"]) for e in scores) + f"/{sum(e['num_worlds'] for e in scores)}"
+            if scores
+            else "?"
         )
         print(f"{name:46s} steps {steps:24s} best {best:9s} {task.get('generation', '?')}")
 
@@ -1238,8 +1180,7 @@ def prepare_sim_checkpoints(config: PrepareConfig, cache):
             uri, size = ckpt["model_uri"], ckpt["model_bytes"]
             sha, kind = ckpt.get("model_sha256"), "model-only"
         dst = cache / "finetuned_sim" / name / f"{step}.pt"
-        if (kind == "model-only" and dst.exists()
-                and dst.stat().st_size == ckpt["bytes"]):
+        if kind == "model-only" and dst.exists() and dst.stat().st_size == ckpt["bytes"]:
             # A previously downloaded full-state file is a superset; keep it.
             print(f"[checkpoint] {name}@{step}: full-state file already present, keeping it")
             continue
@@ -1292,14 +1233,10 @@ def prepare_sim_data(config: PrepareConfig, cache):
     todo = [
         name
         for name in wanted
-        if name in tasks
-        and (config.sim_force or not sim_data_installed(cache, name, tasks[name]))
+        if name in tasks and (config.sim_force or not sim_data_installed(cache, name, tasks[name]))
     ]
     print(f"[sim-data] {len(wanted)} task(s) -> {cache}")
-    print(
-        f"[sim-data] {len(todo)} to download, "
-        f"{_fmt_bytes(sum(tasks[name]['bytes'] for name in todo))}"
-    )
+    print(f"[sim-data] {len(todo)} to download, {_fmt_bytes(sum(tasks[name]['bytes'] for name in todo))}")
 
     installed, skipped, failed = [], [], []
     for name in wanted:
@@ -1345,7 +1282,7 @@ def prepare_sim(config: PrepareConfig):
     if config.sim_list:
         for pkg in packages.values():
             print(
-                f"{pkg['name']:22s} {pkg['size_bytes']/1e6:8.1f} MB  "
+                f"{pkg['name']:22s} {pkg['size_bytes'] / 1e6:8.1f} MB  "
                 f"{pkg['file_count']:5d} files  -> {pkg['extract_dir']}"
             )
         return 0
@@ -1390,7 +1327,7 @@ def prepare_sim(config: PrepareConfig):
                 print(f"[skip] {name} (already installed)")
                 skipped.append(name)
                 continue
-            print(f"[asset] {name} ({pkg['size_bytes']/1e6:.1f} MB, {pkg['file_count']} files)")
+            print(f"[asset] {name} ({pkg['size_bytes'] / 1e6:.1f} MB, {pkg['file_count']} files)")
             try:
                 install_sim_package(pkg, source, Path(work))
             except Exception as exc:  # noqa: BLE001 - one bad package cannot strand the rest
@@ -1432,15 +1369,10 @@ def main(config: PrepareConfig):
     )
     data_requested = bool(config.sim_data or config.sim_data_list)
     ckpt_requested = bool(
-        config.sim_checkpoint
-        or config.sim_bundle
-        or config.sim_checkpoint_list
-        or config.sim_bundle_list
+        config.sim_checkpoint or config.sim_bundle or config.sim_checkpoint_list or config.sim_bundle_list
     )
     sim_requested = assets_requested or data_requested or ckpt_requested
-    if not (sim_requested or pretrained_requested) and (
-        config.sim_source is not None or config.sim_force
-    ):
+    if not (sim_requested or pretrained_requested) and (config.sim_source is not None or config.sim_force):
         raise SystemExit(
             "error: --sim-source/--sim-force only apply with --sim, --sim-task, "
             "--sim-bundle, --sim-package or --sim-data"
@@ -1492,7 +1424,7 @@ def main(config: PrepareConfig):
             n = sum(1 for _ in entry.iterdir())
             print(f"  {entry.name}/  ({n} entries)")
         else:
-            print(f"  {entry.name}  ({entry.stat().st_size/1e6:.1f} MB)")
+            print(f"  {entry.name}  ({entry.stat().st_size / 1e6:.1f} MB)")
 
     if sim_failures:
         raise SystemExit(1)

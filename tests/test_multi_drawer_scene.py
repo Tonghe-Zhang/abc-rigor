@@ -5,17 +5,17 @@ import gc
 import json
 import unittest
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from unittest import mock
 
+import abc_sim
 import mujoco
 import numpy as np
-
-import abc_sim
 from abc_sim.config import RobotSystemConfig
 from abc_sim.env import MuJoCoYAMEnv
 from abc_sim.randomization.core import RandomizationState
 from abc_sim.randomization.tasks import multi_drawer_search as drawer
-from abc_sim.task_specs import SimTaskSpec
+from abc_sim.task_specs import SimTaskSpec, get_task_spec
 
 
 def misplaced_goal(xml):
@@ -39,10 +39,7 @@ def _model():
             'type="slide" range="0 .216"/><geom size=".01" mass=".1"/></body>'
             for level in drawer._MULTI_DRAWER_SEARCH_DRAWER_LEVELS
         )
-        stacks.append(
-            f'<body name="{drawer._multi_drawer_search_stack_body_name(stack)}">'
-            f"{children}</body>"
-        )
+        stacks.append(f'<body name="{drawer._multi_drawer_search_stack_body_name(stack)}">{children}</body>')
     objects = "".join(
         f'<body name="{item["body"]}" pos="{" ".join(map(str, item["pos"]))}">'
         f'<freejoint name="{item["joint"]}"/>'
@@ -60,12 +57,12 @@ def _model():
 
 
 def _env(task="multi_drawer_search_2_shaped"):
-    with mock.patch.object(
-        MuJoCoYAMEnv, "setup_model", lambda env: env._bind_model(_model())
-    ):
+    with mock.patch.object(MuJoCoYAMEnv, "setup_model", lambda env: env._bind_model(_model())):
         env = MuJoCoYAMEnv(RobotSystemConfig(), render_cameras=False)
     env.get_init_q = lambda: np.zeros(0)
-    env.set_task(task)
+    # This geometry-only fixture has no material or handle collision assets.
+    spec = get_task_spec(task) if isinstance(task, str) else task
+    env.set_task(replace(spec, reset_request=()))
     randomizer = drawer.MultiDrawerSearchRandomizer()
     randomizer.bind_env(env)
     env._task_randomizer = randomizer
@@ -93,28 +90,20 @@ class DrawerSceneTest(unittest.TestCase):
         self.assert_physical_equal(env, expected)
         self.assertEqual(env.data.time, 0)
         self.assertEqual(env.cur_step, 0)
-        self.assertEqual(
-            env.prompt, f"find the {record['metadata']['target_sequence'][0]['label']}"
-        )
+        self.assertEqual(env.prompt, f"find the {record['metadata']['target_sequence'][0]['label']}")
         self.assertEqual(env.task_runtime_debug_state()["completed_target_count"], 0)
         self.assertEqual(env._step_task_eval.reward[0], 0)
         if env._task_spec.name.endswith("_shaped"):
             self.assertEqual(env._step_task_eval.metrics["opened_drawer_count"][0], 0)
             self.assertEqual(env._step_task_eval.metrics["drawer_opening_bonus"][0], 0)
-        self.assertEqual(
-            json.loads(json.dumps(env._last_randomization.to_dict())), record
-        )
+        self.assertEqual(json.loads(json.dumps(env._last_randomization.to_dict())), record)
 
     def test_serialized_cross_episode_and_fresh_replay(self):
-        for task in ("multi_drawer_search", "multi_drawer_search_2_shaped"):
+        for task, seed in (("multi_drawer_search", 6), ("multi_drawer_search_2_shaped", 3)):
             with self.subTest(task=task):
                 env = _env(task)
-                _, info = env.reset(
-                    seed=6, options={"randomization": {"target_count": 2}}
-                )
-                saved = RandomizationState.from_dict(
-                    json.loads(json.dumps(info["randomization"].to_dict()))
-                )
+                _, info = env.reset(seed=seed, options={"randomization": {"target_count": 2}})
+                saved = RandomizationState.from_dict(json.loads(json.dumps(info["randomization"].to_dict())))
                 original_record = copy.deepcopy(saved.to_dict())
                 self.assertEqual(saved.metadata["object_set"], "office")
                 initial = _physical(env)
@@ -122,12 +111,8 @@ class DrawerSceneTest(unittest.TestCase):
                 env.step(np.zeros(0), render_obs=False)
                 first_action = _physical(env)
                 env.reset(seed=0, options={"randomization": {"target_count": 2}})
-                self.assertFalse(
-                    np.array_equal(env.model.body_pos, initial["body_pos"])
-                )
-                self.assertFalse(
-                    np.array_equal(env.model.geom_contype, initial["contype"])
-                )
+                self.assertFalse(np.array_equal(env.model.body_pos, initial["body_pos"]))
+                self.assertFalse(np.array_equal(env.model.geom_contype, initial["contype"]))
                 env._task_randomizer.apply(env.model, env.data, saved)
                 self.assert_physical_equal(env, initial)
                 self.assertEqual(env.prompt, prompt)
@@ -142,12 +127,10 @@ class DrawerSceneTest(unittest.TestCase):
                 self.assertEqual(saved.to_dict(), original_record)
 
     def test_retained_reset_restores_parked_default_targets_and_history(self):
-        for task in ("multi_drawer_search", "multi_drawer_search_2_shaped"):
+        for task, seed in (("multi_drawer_search", 6), ("multi_drawer_search_2_shaped", 3)):
             with self.subTest(task=task):
                 env = _env(task)
-                _, info = env.reset(
-                    seed=6, options={"randomization": {"target_count": 2}}
-                )
+                _, info = env.reset(seed=seed, options={"randomization": {"target_count": 2}})
                 record = copy.deepcopy(info["randomization"].to_dict())
                 initial = _physical(env)
                 target = record["metadata"]["target_sequence"][0]
@@ -159,24 +142,18 @@ class DrawerSceneTest(unittest.TestCase):
                 joint = record["metadata"]["drawer_joints"][0]
                 env.data.qpos[env.model.joint(joint).qposadr[0]] = 0.15
                 env.advance_physics(1)
-                self.assertEqual(
-                    env.task_runtime_debug_state()["completed_target_count"], 1
-                )
+                self.assertEqual(env.task_runtime_debug_state()["completed_target_count"], 1)
                 for _ in range(2):
                     _, info = env.reset(randomize=False)
                     self.assertNotIn("randomization", info)
                     self.assert_physical_equal(env, initial)
                     self.assertEqual(env._last_randomization.to_dict(), record)
-                    self.assertEqual(
-                        env.task_runtime_debug_state()["completed_target_count"], 0
-                    )
+                    self.assertEqual(env.task_runtime_debug_state()["completed_target_count"], 0)
                     self.assertEqual(env.data.time, 0)
                     self.assertEqual(env.cur_step, 0)
                     self.assertEqual(env.prompt, f"find the {target['label']}")
                     if task.endswith("_shaped"):
-                        self.assertEqual(
-                            env._step_task_eval.metrics["drawer_opening_bonus"][0], 0
-                        )
+                        self.assertEqual(env._step_task_eval.metrics["drawer_opening_bonus"][0], 0)
 
     def test_template_and_full_xml_episode_lifecycle_with_optional_sampler(self):
         for task, profile in (
@@ -184,27 +161,17 @@ class DrawerSceneTest(unittest.TestCase):
             ("multi_drawer_search_2_shaped", "round2_low_friction_v1"),
         ):
             with self.subTest(task=task):
-                producer = abc_sim.make_env(
-                    task, render_cameras=False, physics_profile=profile
-                )
+                producer = abc_sim.make_env(task, render_cameras=False, physics_profile=profile)
                 try:
-                    _, info = producer.reset(
-                        seed=6, options={"randomization": {"target_count": 2}}
-                    )
-                    saved = RandomizationState.from_dict(
-                        json.loads(json.dumps(info["randomization"].to_dict()))
-                    )
+                    _, info = producer.reset(seed=6, options={"randomization": {"target_count": 2}})
+                    saved = RandomizationState.from_dict(json.loads(json.dumps(info["randomization"].to_dict())))
                     initial = _physical(producer)
                     record = copy.deepcopy(saved.to_dict())
                     scene_xml = producer._scene_xml_string
                     self.assertIsNotNone(scene_xml)
-                    _, next_info = producer.reset(
-                        seed=0, options={"randomization": {"target_count": 2}}
-                    )
+                    _, next_info = producer.reset(seed=0, options={"randomization": {"target_count": 2}})
                     next_initial = _physical(producer)
-                    next_record = json.loads(
-                        json.dumps(next_info["randomization"].to_dict())
-                    )
+                    next_record = json.loads(json.dumps(next_info["randomization"].to_dict()))
                 finally:
                     producer.close()
                     del producer
@@ -221,9 +188,7 @@ class DrawerSceneTest(unittest.TestCase):
                     with self.subTest(scene=scene_kind, sampler=enabled, entry=entry):
                         env = abc_sim.make_env(
                             task,
-                            scene_xml_string=scene_xml
-                            if scene_kind == "assembled"
-                            else None,
+                            scene_xml_string=scene_xml if scene_kind == "assembled" else None,
                             enable_task_randomizer=enabled,
                             render_cameras=False,
                             physics_profile=profile,
@@ -242,51 +207,35 @@ class DrawerSceneTest(unittest.TestCase):
                             model = env.model
                             self.assert_fresh_episode(env, initial, record)
                             has_sampler = enabled or entry == "randomized"
-                            self.assertEqual(
-                                hasattr(env, "_task_randomizer"), has_sampler
-                            )
+                            self.assertEqual(hasattr(env, "_task_randomizer"), has_sampler)
                             for operation, keep in (
                                 ("replay", True),
                                 ("retained", True),
                                 ("replay", False),
                                 ("retained", False),
                             ):
-                                with self.subTest(
-                                    operation=operation, keep_arm_state=keep
-                                ):
+                                with self.subTest(operation=operation, keep_arm_state=keep):
                                     target = saved.metadata["target_sequence"][0]
-                                    address = env.model.joint(target["joint"]).qposadr[
-                                        0
-                                    ]
-                                    env.data.qpos[address : address + 3] = (
-                                        env._step_task_eval.metrics["goal_bin_center"][
-                                            0
-                                        ]
-                                    )
+                                    address = env.model.joint(target["joint"]).qposadr[0]
+                                    env.data.qpos[address : address + 3] = env._step_task_eval.metrics[
+                                        "goal_bin_center"
+                                    ][0]
                                     joint = saved.metadata["drawer_joints"][0]
-                                    env.data.qpos[env.model.joint(joint).qposadr[0]] = (
-                                        0.15
-                                    )
+                                    env.data.qpos[env.model.joint(joint).qposadr[0]] = 0.15
                                     env.advance_physics(1)
                                     self.assertEqual(
-                                        env.task_runtime_debug_state()[
-                                            "completed_target_count"
-                                        ],
+                                        env.task_runtime_debug_state()["completed_target_count"],
                                         1,
                                     )
                                     if task.endswith("_shaped"):
                                         self.assertEqual(
-                                            env._step_task_eval.metrics[
-                                                "opened_drawer_count"
-                                            ][0],
+                                            env._step_task_eval.metrics["opened_drawer_count"][0],
                                             1,
                                         )
                                     robot_joints = [
                                         env.model.joint(index)
                                         for index in range(env.model.njnt)
-                                        if env.model.joint(index).name.startswith(
-                                            ("left_", "right_")
-                                        )
+                                        if env.model.joint(index).name.startswith(("left_", "right_"))
                                     ]
                                     self.assertEqual(len(robot_joints), 16)
                                     finger_names = {
@@ -294,10 +243,7 @@ class DrawerSceneTest(unittest.TestCase):
                                         for arm in ("left", "right")
                                         for side in ("left", "right")
                                     }
-                                    self.assertTrue(
-                                        finger_names
-                                        <= {joint.name for joint in robot_joints}
-                                    )
+                                    self.assertTrue(finger_names <= {joint.name for joint in robot_joints})
                                     moved = {}
                                     for robot_joint in robot_joints:
                                         self.assertIn(
@@ -309,18 +255,10 @@ class DrawerSceneTest(unittest.TestCase):
                                         )
                                         value = 0.25
                                         if robot_joint.name in finger_names:
-                                            value = (
-                                                -0.017
-                                                if robot_joint.name.endswith(
-                                                    "right_finger"
-                                                )
-                                                else 0.017
-                                            )
+                                            value = -0.017 if robot_joint.name.endswith("right_finger") else 0.017
                                         address = int(robot_joint.qposadr[0])
                                         moved[address] = value
-                                        self.assertNotEqual(
-                                            initial["qpos"][address], value
-                                        )
+                                        self.assertNotEqual(initial["qpos"][address], value)
                                         env.data.qpos[address] = value
                                     env.data.qvel[:] = 0.3
                                     env.data.ctrl[:] = 0.2
@@ -339,19 +277,14 @@ class DrawerSceneTest(unittest.TestCase):
                                             options={"keep_arm_state": keep},
                                         )
                                         self.assertNotIn("randomization", info)
-                                    expected = {
-                                        key: value.copy()
-                                        for key, value in initial.items()
-                                    }
+                                    expected = {key: value.copy() for key, value in initial.items()}
                                     if keep:
                                         for address, value in moved.items():
                                             expected["qpos"][address] = value
                                     self.assert_fresh_episode(env, expected, record)
                                     self.assertIs(env._episode_restorer, restorer)
                                     self.assertIs(env.model, model)
-                                    self.assertEqual(
-                                        hasattr(env, "_task_randomizer"), has_sampler
-                                    )
+                                    self.assertEqual(hasattr(env, "_task_randomizer"), has_sampler)
 
                             rejected = drawer.MultiDrawerSearchRandomizer()
                             rejected.bind_env(env)
@@ -360,18 +293,14 @@ class DrawerSceneTest(unittest.TestCase):
                             with self.assertRaises(ValueError):
                                 rejected.apply(env.model, env.data, bad)
                             self.assertIs(env._episode_restorer, restorer)
-                            env.reset(
-                                seed=0, options={"randomization": {"target_count": 2}}
-                            )
+                            env.reset(seed=0, options={"randomization": {"target_count": 2}})
                             self.assert_fresh_episode(env, next_initial, next_record)
                             self.assertIs(env._episode_restorer, env._task_randomizer)
                             env.data.qvel[:] = 0.3
                             env.data.time = 12
                             env.reset(randomize=False)
                             self.assert_fresh_episode(env, next_initial, next_record)
-                            env.reset(
-                                seed=6, options={"randomization": {"target_count": 2}}
-                            )
+                            env.reset(seed=6, options={"randomization": {"target_count": 2}})
                             self.assert_fresh_episode(env, initial, record)
                             self.assertIs(env.model, model)
                             self.assertEqual(saved.to_dict(), record)
@@ -398,16 +327,10 @@ class DrawerSceneTest(unittest.TestCase):
                         for enabled in (False, True):
                             with (
                                 self.subTest(initial_sampler=enabled),
-                                mock.patch.object(
-                                    drawer, "_multi_drawer_search_build_xml"
-                                ) as assemble,
-                                mock.patch.object(
-                                    MuJoCoYAMEnv, "initialize_randomization"
-                                ) as initialize,
+                                mock.patch.object(drawer, "_multi_drawer_search_build_xml") as assemble,
+                                mock.patch.object(MuJoCoYAMEnv, "initialize_randomization") as initialize,
                             ):
-                                with self.assertRaisesRegex(
-                                    ValueError, "goal region must belong"
-                                ):
+                                with self.assertRaisesRegex(ValueError, "goal region must belong"):
                                     env = abc_sim.make_env(
                                         task,
                                         scene_xml_string=misplaced_goal(template),
@@ -450,18 +373,14 @@ class DrawerSceneTest(unittest.TestCase):
                                 "_multi_drawer_search_build_xml",
                                 side_effect=build,
                             ) as assemble,
-                            mock.patch.object(
-                                env, "_compile_scene_xml", wraps=env._compile_scene_xml
-                            ) as compile_scene,
+                            mock.patch.object(env, "_compile_scene_xml", wraps=env._compile_scene_xml) as compile_scene,
                             mock.patch.object(
                                 env,
                                 "_close_camera_backend",
                                 wraps=env._close_camera_backend,
                             ) as close_cameras,
                         ):
-                            with self.assertRaisesRegex(
-                                ValueError, "goal region must belong"
-                            ):
+                            with self.assertRaisesRegex(ValueError, "goal region must belong"):
                                 env.reset(seed=19)
                             close_cameras.assert_not_called()
                             assemble.assert_called_once()
@@ -491,20 +410,14 @@ class DrawerSceneTest(unittest.TestCase):
         for variant in ("hinge", "unlimited", "nonzero_lower"):
             for has_sampler in (False, True):
                 for joint_name in joint_names:
-                    with self.subTest(
-                        variant=variant, sampler=has_sampler, joint=joint_name
-                    ):
+                    with self.subTest(variant=variant, sampler=has_sampler, joint=joint_name):
                         env = _env()
                         env.reset(seed=6)
                         state = env._last_randomization
                         target = state.metadata["target_sequence"][0]
                         address = env.model.joint(target["joint"]).qposadr[0]
-                        env.data.qpos[address : address + 3] = (
-                            env._step_task_eval.metrics["goal_bin_center"][0]
-                        )
-                        opening = env.model.joint(
-                            state.metadata["drawer_joints"][0]
-                        ).qposadr[0]
+                        env.data.qpos[address : address + 3] = env._step_task_eval.metrics["goal_bin_center"][0]
+                        opening = env.model.joint(state.metadata["drawer_joints"][0]).qposadr[0]
                         env.data.qpos[opening] = 0.15
                         env.advance_physics(1)
                         joint = env.model.joint(joint_name).id
@@ -533,11 +446,7 @@ class DrawerSceneTest(unittest.TestCase):
                         completed = evaluator._completed_target_count.copy()
                         owner = env._episode_restorer
                         rng = copy.deepcopy(env.np_random.bit_generator.state)
-                        message = (
-                            "slide joint"
-                            if variant == "hinge"
-                            else "zero-based travel limit"
-                        )
+                        message = "slide joint" if variant == "hinge" else "zero-based travel limit"
                         with self.assertRaisesRegex(ValueError, message):
                             env.reset(seed=0)
                         self.assertIs(env.model, model)
@@ -555,12 +464,8 @@ class DrawerSceneTest(unittest.TestCase):
                         self.assertIs(env._step_task_eval, evaluation)
                         self.assertIs(env._task_evaluator, evaluator)
                         np.testing.assert_array_equal(evaluator._opened_drawers, opened)
-                        np.testing.assert_array_equal(
-                            evaluator._credited_openings, credited
-                        )
-                        np.testing.assert_array_equal(
-                            evaluator._completed_target_count, completed
-                        )
+                        np.testing.assert_array_equal(evaluator._credited_openings, credited)
+                        np.testing.assert_array_equal(evaluator._completed_target_count, completed)
                         self.assertIs(env._last_randomization, state)
                         self.assertIs(env._episode_restorer, owner)
                         if has_sampler:
@@ -572,9 +477,7 @@ class DrawerSceneTest(unittest.TestCase):
                         env.model.jnt_range[joint, 0] = 0
                         env.reset(seed=0)
                         self.assertIs(env.model, model)
-                        self.assertEqual(
-                            env.task_runtime_debug_state()["completed_target_count"], 0
-                        )
+                        self.assertEqual(env.task_runtime_debug_state()["completed_target_count"], 0)
                         self.assertIs(env._episode_restorer, env._task_randomizer)
 
     def test_native_scene_preserves_custom_slide_limits(self):
@@ -656,16 +559,10 @@ class DrawerSceneTest(unittest.TestCase):
                 self.assertEqual(env.data.time, 12)
                 self.assertEqual(env.cur_step, 7)
                 self.assertEqual(env.task_runtime_debug_state(), runtime)
-                self.assertEqual(
-                    env._task_runtime.retained_randomization().to_dict(), retained
-                )
+                self.assertEqual(env._task_runtime.retained_randomization().to_dict(), retained)
                 self.assertIs(env._step_task_eval, evaluation)
-                np.testing.assert_array_equal(
-                    env._task_evaluator._opened_drawers, opened
-                )
-                np.testing.assert_array_equal(
-                    env._task_evaluator._credited_openings, credited
-                )
+                np.testing.assert_array_equal(env._task_evaluator._opened_drawers, opened)
+                np.testing.assert_array_equal(env._task_evaluator._credited_openings, credited)
                 self.assertEqual(env._task_randomizer._current_scale_states, {})
                 self.assertEqual(bad.to_dict(), bad_record)
 
@@ -674,22 +571,12 @@ class DrawerSceneTest(unittest.TestCase):
         for count in (1, 2, 3, 4):
             for seed in range(64):
                 with self.subTest(count=count, seed=seed):
-                    objects, target = randomizer._sample_selections(
-                        np.random.default_rng(seed), target_count=count
-                    )
+                    objects, target = randomizer._sample_selections(np.random.default_rng(seed), target_count=count)
                     sequence = target["target_sequence"]
                     self.assertEqual(len(sequence), count)
                     self.assertEqual(len({item["body"] for item in sequence}), count)
-                    self.assertTrue(
-                        {item["body"] for item in sequence}
-                        <= {item["body"] for item in objects}
-                    )
-                    self.assertTrue(
-                        all(
-                            item["drawer"] in target["active_drawers"]
-                            for item in sequence
-                        )
-                    )
+                    self.assertTrue({item["body"] for item in sequence} <= {item["body"] for item in objects})
+                    self.assertTrue(all(item["drawer"] in target["active_drawers"] for item in sequence))
         # Frozen native no-count samples captured before conditioning inventory.
         expected = {
             0: ([5, 6, 4, 2], [5, 6, 4, 2], [1, 2, 3], "pantry", 1633503582),
