@@ -42,6 +42,7 @@ import abc_hw
 from abc_sim.asset_source import AssetPack, _file_lock, cache_root
 from abc_sim.physics import apply_physics_profile, resolve_physics_profile
 from abc_sim.plugins import ExternalTask, register_task
+from abc_sim.randomization.core import RandomizationSamplingError
 from abc_sim.task_eval.base import TaskEvalResult
 from abc_sim.task_specs import SimTaskSpec
 
@@ -735,7 +736,9 @@ class CapAbcEnv:
         d.qvel[:] = 0
         d.ctrl[:] = np.asarray(R["ctrl"][0], float)
         self._reset_robot_home()
+        self._validate_reset_state(seed, "home initialization")
         mujoco.mj_forward(m, d)
+        self._validate_reset_state(seed, "home forward")
         self.layout_info = None
         self.fixture_info = None
         if self.opts.get("layout", "scatter") not in (None, False, "package", "none"):
@@ -744,8 +747,16 @@ class CapAbcEnv:
                 self.fixture_info = place_fixture(m, d, np.random.default_rng([seed, 5522]), fx)
                 if self.fixture_info is None:
                     raise RuntimeError(f"open_cap seed {seed}: no back-edge spot for fixture {fx!r} clear of the arms")
+                self._validate_reset_state(seed, "fixture placement")
             self.layout_info = layout.scatter(m, d, np.random.default_rng([seed, 7741]),
                                               keep=(fx,) if self.fixture_present else ())
+            self._validate_reset_state(seed, "scatter")
+            if "reason" in self.layout_info:
+                raise RandomizationSamplingError(
+                    f"open_cap seed {seed}: reset scatter retained an unvalidated layout after "
+                    f"{self.layout_info['attempts']} attempts (moved={self.layout_info['moved']}, "
+                    f"reason={self.layout_info['reason']!r}, sim_time={float(d.time)!r})"
+                )
         # targets: task_kwargs targets=[i, j] / target=i (k = 1) / k=1|2; else k uniform over K_CHOICES (own stream, so
         # the k = 1 target + prompt draws are unchanged from the single-target task)
         rng = np.random.default_rng([seed, 9311])
@@ -775,6 +786,27 @@ class CapAbcEnv:
             a, b = self.target_phrases[:2]
             self.prompt = self.fixed_prompt or str(rng.choice(PROMPTS2)).format(
                 a=a, b=b, la=self.cs[targets[0]]["lid_word"], lb=self.cs[targets[1]]["lid_word"])
+
+    def _validate_reset_state(self, seed: int, phase: str) -> None:
+        """Reject numerical failures before admitting a reset to the evaluator."""
+        m, d = self.model, self.data
+        context = f"open_cap seed {seed}: reset {phase} at sim_time={float(d.time)!r}"
+        for kind in (mujoco.mjtWarning.mjWARN_INERTIA, mujoco.mjtWarning.mjWARN_BADQPOS,
+                     mujoco.mjtWarning.mjWARN_BADQVEL, mujoco.mjtWarning.mjWARN_BADQACC,
+                     mujoco.mjtWarning.mjWARN_BADCTRL):
+            warning = d.warning[kind]
+            if warning.number:
+                raise RandomizationSamplingError(
+                    f"{context}: MuJoCo {kind.name} (count={warning.number}, lastinfo={warning.lastinfo})"
+                )
+        state_spec = mujoco.mjtState.mjSTATE_INTEGRATION
+        state = np.empty(mujoco.mj_stateSize(m, state_spec))
+        mujoco.mj_getState(m, d, state, state_spec)
+        for name, values in (("integration state", state), ("qacc", d.qacc), ("act_dot", d.act_dot)):
+            invalid = np.flatnonzero(~np.isfinite(values))
+            if invalid.size:
+                index = int(invalid[0])
+                raise RandomizationSamplingError(f"{context}: nonfinite {name}[{index}]={values[index]!r}")
 
     # ---------------------------------------------------------------------------------------------- env surface
     def _reset_robot_home(self) -> None:
