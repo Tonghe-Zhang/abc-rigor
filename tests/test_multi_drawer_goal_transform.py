@@ -3,20 +3,20 @@
 import copy
 import json
 import unittest
-from unittest import mock
 import xml.etree.ElementTree as ET
-
-import mujoco
-import numpy as np
+from dataclasses import replace
+from unittest import mock
 
 import abc_sim
+import mujoco
+import numpy as np
 from abc_sim.randomization.core import RandomizationState
 from abc_sim.randomization.tasks.multi_drawer_search import MultiDrawerSearchRandomizer
 from abc_sim.task_eval.multi_drawer import MultiDrawerSearchTargetInBinEvaluator
-from abc_sim.task_specs import SimTaskSpec
+from abc_sim.task_specs import SimTaskSpec, get_task_spec
+
 from tests.test_multi_drawer_custom_spec import drawer_xml
 from tests.test_multi_drawer_scene import misplaced_goal
-
 
 TASKS = (
     "multi_drawer_search",
@@ -42,6 +42,9 @@ class DrawerGoalTransformTest(unittest.TestCase):
         cls.rotated_xml = ET.tostring(root, encoding="unicode")
 
     def make_env(self, task, xml):
+        # This fixture tests goal transforms without material assets.
+        if isinstance(task, str):
+            task = replace(get_task_spec(task), reset_request=())
         env = abc_sim.make_env(
             task,
             scene_xml_string=xml,
@@ -74,14 +77,8 @@ class DrawerGoalTransformTest(unittest.TestCase):
 
         # MuJoCo's independently evaluated site transform supplies the oracle.
         goal_site = env.data.site("drawer_search_goal_region")
-        site_local = goal_site.xmat.reshape(3, 3).T @ (
-            env.data.body(target["body"]).xpos - goal_site.xpos
-        )
-        inside = bool(
-            np.all(
-                np.abs(site_local) <= env.model.site("drawer_search_goal_region").size
-            )
-        )
+        site_local = goal_site.xmat.reshape(3, 3).T @ (env.data.body(target["body"]).xpos - goal_site.xpos)
+        inside = bool(np.all(np.abs(site_local) <= env.model.site("drawer_search_goal_region").size))
         self.assertEqual(inside, expected)
 
     def assert_one_observation(self, env, targets, expected):
@@ -92,20 +89,14 @@ class DrawerGoalTransformTest(unittest.TestCase):
             mock.patch.object(
                 mujoco,
                 "mj_fwdPosition",
-                side_effect=AssertionError(
-                    "Qpos observation must not refresh positions."
-                ),
+                side_effect=AssertionError("Qpos observation must not refresh positions."),
             ),
-            mock.patch.object(
-                source, "evaluate_qpos_batch", wraps=source.evaluate_qpos_batch
-            ) as observe,
+            mock.patch.object(source, "evaluate_qpos_batch", wraps=source.evaluate_qpos_batch) as observe,
         ):
             _, reward, _, _, info = env.step(env.get_state(), render_obs=False)
             result = env.evaluate_task()
             self.assertEqual(observe.call_count, 1)
-        self.assertEqual(
-            env.task_runtime_debug_state()["completed_target_count"], int(expected)
-        )
+        self.assertEqual(env.task_runtime_debug_state()["completed_target_count"], int(expected))
         self.assertEqual(env.prompt, f"find the {targets[int(expected)]['label']}")
         if env._task_evaluator is None:
             self.assertIsNone(result)
@@ -114,18 +105,14 @@ class DrawerGoalTransformTest(unittest.TestCase):
                 self.assertNotIn(key, info)
         else:
             self.assertEqual(info["task_eval"]["completed_target_count"], int(expected))
-            self.assertEqual(
-                bool(result.metrics["target_sequence_in_bin"][0, 0]), expected
-            )
+            self.assertEqual(bool(result.metrics["target_sequence_in_bin"][0, 0]), expected)
             self.assertEqual(result.scalar_reward(), reward)
 
     def test_local_site_rotation_and_bin_pose_match_the_site_oracle(self):
         for task in TASKS:
             for rotated in (False, True):
                 with self.subTest(task=task, rotated_site=rotated):
-                    env = self.make_env(
-                        task, self.rotated_xml if rotated else self.identity_xml
-                    )
+                    env = self.make_env(task, self.rotated_xml if rotated else self.identity_xml)
                     for bin_offset, identity_inside in (
                         ((0.08, 0, 0), True),
                         ((0, 0.08, 0), False),
@@ -137,18 +124,14 @@ class DrawerGoalTransformTest(unittest.TestCase):
                                 options={"randomization": {"target_count": 2}},
                             )
                             targets = info["randomization"].metadata["target_sequence"]
-                            self.position_target_and_check_site_oracle(
-                                env, targets[0], bin_offset, expected
-                            )
+                            self.position_target_and_check_site_oracle(env, targets[0], bin_offset, expected)
                             self.assert_one_observation(env, targets, expected)
 
     def test_public_model_reload_and_replay_refresh_the_goal_transform(self):
         for task in TASKS:
             with self.subTest(task=task):
                 env = self.make_env(task, self.identity_xml)
-                _, info = env.reset(
-                    seed=6, options={"randomization": {"target_count": 2}}
-                )
+                _, info = env.reset(seed=6, options={"randomization": {"target_count": 2}})
                 record = json.loads(json.dumps(info["randomization"].to_dict()))
                 targets = record["metadata"]["target_sequence"]
                 restorer = env._episode_restorer
@@ -165,9 +148,7 @@ class DrawerGoalTransformTest(unittest.TestCase):
                         restored = RandomizationState.from_dict(copy.deepcopy(record))
                         restorer.apply(env.model, env.data, restored)
                         self.assertIs(env._episode_restorer, restorer)
-                        self.position_target_and_check_site_oracle(
-                            env, targets[0], (0.08, 0, 0), expected
-                        )
+                        self.position_target_and_check_site_oracle(env, targets[0], (0.08, 0, 0), expected)
                         self.assert_one_observation(env, targets, expected)
 
     def test_compiled_entry_points_reject_wrong_goal_owner_without_mutation(self):
@@ -192,10 +173,7 @@ class DrawerGoalTransformTest(unittest.TestCase):
                     env.data.ctrl[:] = 0.2
                     env.data.time = 12
                     env.cur_step = 7
-                    physical = {
-                        name: getattr(env.data, name).copy()
-                        for name in ("qpos", "qvel", "ctrl")
-                    }
+                    physical = {name: getattr(env.data, name).copy() for name in ("qpos", "qvel", "ctrl")}
                     history = env.task_runtime_debug_state()
                     sampler = getattr(env, "_task_randomizer", None)
                     attempts = [
@@ -208,14 +186,10 @@ class DrawerGoalTransformTest(unittest.TestCase):
                     if env._task_evaluator is not None:
                         attempts.append(env.evaluate_task)
                     for attempt in attempts:
-                        with self.assertRaisesRegex(
-                            ValueError, "goal region must belong"
-                        ):
+                        with self.assertRaisesRegex(ValueError, "goal region must belong"):
                             attempt()
                         for name, values in physical.items():
-                            np.testing.assert_array_equal(
-                                getattr(env.data, name), values
-                            )
+                            np.testing.assert_array_equal(getattr(env.data, name), values)
                         self.assertEqual(env.data.time, 12)
                         self.assertEqual(env.cur_step, 7)
                         self.assertEqual(env.np_random.bit_generator.state, rng)
@@ -240,9 +214,7 @@ class DrawerGoalTransformTest(unittest.TestCase):
         for task in TASKS:
             with self.subTest(task=task):
                 env = self.make_env(task, self.identity_xml)
-                _, info = env.reset(
-                    seed=6, options={"randomization": {"target_count": 2}}
-                )
+                _, info = env.reset(seed=6, options={"randomization": {"target_count": 2}})
                 saved = info["randomization"]
                 source = env._step_evaluator
                 episode = source.prepare_randomization(env.model, saved)
@@ -257,10 +229,7 @@ class DrawerGoalTransformTest(unittest.TestCase):
                 env.data.ctrl[:] = 0.2
                 env.data.time = 12
                 env.cur_step = 7
-                physical = {
-                    name: getattr(env.data, name).copy()
-                    for name in ("qpos", "qvel", "ctrl")
-                }
+                physical = {name: getattr(env.data, name).copy() for name in ("qpos", "qvel", "ctrl")}
                 attempts = [
                     lambda: source.prepare_randomization(bad_model, saved),
                     lambda: source.configure_episode(bad_model, episode),
@@ -268,9 +237,7 @@ class DrawerGoalTransformTest(unittest.TestCase):
                     lambda: env.reload_from_model(bad_model),
                 ]
                 with (
-                    mock.patch.object(
-                        env, "_close_camera_backend", wraps=env._close_camera_backend
-                    ) as close_cameras,
+                    mock.patch.object(env, "_close_camera_backend", wraps=env._close_camera_backend) as close_cameras,
                     mock.patch.object(
                         env,
                         "initialize_randomization",
@@ -278,9 +245,7 @@ class DrawerGoalTransformTest(unittest.TestCase):
                     ) as initialize,
                 ):
                     for attempt in attempts:
-                        with self.assertRaisesRegex(
-                            ValueError, "goal region must belong"
-                        ):
+                        with self.assertRaisesRegex(ValueError, "goal region must belong"):
                             attempt()
                         self.assertIs(env.model, model)
                         self.assertIs(env.data, data)
@@ -294,9 +259,7 @@ class DrawerGoalTransformTest(unittest.TestCase):
                         self.assertEqual(env.task_runtime_debug_state(), history)
                         self.assertEqual(env.np_random.bit_generator.state, rng)
                         for name, values in physical.items():
-                            np.testing.assert_array_equal(
-                                getattr(env.data, name), values
-                            )
+                            np.testing.assert_array_equal(getattr(env.data, name), values)
                         self.assertEqual(env.data.time, 12)
                         self.assertEqual(env.cur_step, 7)
                     site = model.site("drawer_search_goal_region").id
@@ -321,12 +284,8 @@ class DrawerGoalTransformTest(unittest.TestCase):
 
     def test_configured_goal_names_are_authoritative(self):
         root = ET.fromstring(self.rotated_xml)
-        root.find(".//*[@name='drawer_search_goal_bin_joint']").set(
-            "name", "custom_bin_joint"
-        )
-        root.find(".//site[@name='drawer_search_goal_region']").set(
-            "name", "custom_goal"
-        )
+        root.find(".//*[@name='drawer_search_goal_bin_joint']").set("name", "custom_bin_joint")
+        root.find(".//site[@name='drawer_search_goal_region']").set("name", "custom_goal")
         ET.SubElement(
             root.find("worldbody"),
             "site",
@@ -348,9 +307,7 @@ class DrawerGoalTransformTest(unittest.TestCase):
         data = mujoco.MjData(model)
         mujoco.mj_forward(model, data)
         result = source.evaluate_qpos_batch(data.qpos[None])
-        np.testing.assert_allclose(
-            result.metrics["goal_bin_center"][0], data.site("custom_goal").xpos
-        )
+        np.testing.assert_allclose(result.metrics["goal_bin_center"][0], data.site("custom_goal").xpos)
         candidate = copy.deepcopy(model)
         candidate.site_bodyid[candidate.site("custom_goal").id] = 0
         with self.assertRaisesRegex(ValueError, "goal region must belong"):
@@ -403,9 +360,7 @@ class DrawerGoalTransformTest(unittest.TestCase):
         env.data.ctrl[:] = 0.2
         env.data.time = 12
         env.cur_step = 7
-        physical = {
-            name: getattr(env.data, name).copy() for name in ("qpos", "qvel", "ctrl")
-        }
+        physical = {name: getattr(env.data, name).copy() for name in ("qpos", "qvel", "ctrl")}
         bad = SimTaskSpec(
             name="wrong_goal",
             env_task="multi_drawer_search",

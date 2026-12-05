@@ -3,20 +3,21 @@
 import copy
 import gc
 import json
-from pathlib import Path
 import tempfile
 import unittest
-from unittest import mock
 import xml.etree.ElementTree as ET
-
-import mujoco
-import numpy as np
+from dataclasses import replace
+from pathlib import Path
+from unittest import mock
 
 import abc_sim
+import mujoco
+import numpy as np
 from abc_sim.randomization.core import RandomizationState
 from abc_sim.randomization.tasks.multi_drawer_search import MultiDrawerSearchRandomizer
 from abc_sim.task_eval import registry as evaluator_registry
-from abc_sim.task_specs import SimTaskSpec
+from abc_sim.task_specs import SimTaskSpec, get_task_spec
+
 from tests.test_multi_drawer_scene import _model
 from tests.test_spelling_goals import blocks_xml
 
@@ -42,6 +43,9 @@ class DrawerCustomSpecTest(unittest.TestCase):
         cls.xml = drawer_xml()
 
     def make_env(self, task, enabled, **kwargs):
+        # This fixture tests episode contracts without material assets.
+        if isinstance(task, str):
+            task = replace(get_task_spec(task), reset_request=())
         env = abc_sim.make_env(
             task,
             scene_xml_string=self.xml,
@@ -62,12 +66,8 @@ class DrawerCustomSpecTest(unittest.TestCase):
         self.assertIsNone(env.evaluate_task())
         self.assertIsNone(env._task_evaluator)
         self.assertEqual(env.task_runtime_debug_state()["completed_target_count"], 0)
-        self.assertEqual(
-            env.prompt, f"find the {record['metadata']['target_sequence'][0]['label']}"
-        )
-        self.assertEqual(
-            json.loads(json.dumps(env._last_randomization.to_dict())), record
-        )
+        self.assertEqual(env.prompt, f"find the {record['metadata']['target_sequence'][0]['label']}")
+        self.assertEqual(json.loads(json.dumps(env._last_randomization.to_dict())), record)
 
     @staticmethod
     def deposit(env, target):
@@ -93,58 +93,40 @@ class DrawerCustomSpecTest(unittest.TestCase):
         )
         for enabled in (True, False):
             with self.subTest(initial_sampler=enabled):
-                env = self.make_env(
-                    task, enabled, terminate_on_success=True, max_episode_steps=2
-                )
+                env = self.make_env(task, enabled, terminate_on_success=True, max_episode_steps=2)
                 self.assertEqual(hasattr(env, "_task_randomizer"), enabled)
-                _, info = env.reset(
-                    seed=6, options={"randomization": {"target_count": 2}}
-                )
+                _, info = env.reset(seed=6, options={"randomization": {"target_count": 2}})
                 record = json.loads(json.dumps(info["randomization"].to_dict()))
                 saved = RandomizationState.from_dict(record)
                 initial_qpos = env.data.qpos.copy()
                 self.assert_initial_episode(env, record, initial_qpos)
                 first, second = record["metadata"]["target_sequence"]
-                first_prompt, second_prompt = (
-                    f"find the {target['label']}" for target in (first, second)
-                )
+                first_prompt, second_prompt = (f"find the {target['label']}" for target in (first, second))
 
                 self.deposit(env, second)
                 env.advance_physics(1)
-                self.assertEqual(
-                    env.task_runtime_debug_state()["completed_target_count"], 0
-                )
+                self.assertEqual(env.task_runtime_debug_state()["completed_target_count"], 0)
                 self.assertEqual(env.prompt, first_prompt)
                 self.restore_target(env, second, initial_qpos)
                 self.deposit(env, first)
                 env.advance_physics(1)
-                self.assertEqual(
-                    env.task_runtime_debug_state()["completed_target_count"], 1
-                )
+                self.assertEqual(env.task_runtime_debug_state()["completed_target_count"], 1)
                 self.assertEqual(env.get_obs()["prompt"], second_prompt)
                 self.restore_target(env, first, initial_qpos)
                 env.advance_physics(1)
-                self.assertEqual(
-                    env.task_runtime_debug_state()["completed_target_count"], 1
-                )
+                self.assertEqual(env.task_runtime_debug_state()["completed_target_count"], 1)
                 self.deposit(env, second)
-                _, reward, terminated, truncated, step_info = env.step(
-                    env.get_state(), render_obs=False
-                )
+                _, reward, terminated, truncated, step_info = env.step(env.get_state(), render_obs=False)
                 self.assertEqual(reward, 0)
                 self.assertFalse(terminated)
                 self.assertFalse(truncated)
                 self.assertIsNone(env.evaluate_task())
                 for key in ("task_reward", "task_success", "task_eval"):
                     self.assertNotIn(key, step_info)
-                self.assertEqual(
-                    env.task_runtime_debug_state()["completed_target_count"], 2
-                )
+                self.assertEqual(env.task_runtime_debug_state()["completed_target_count"], 2)
                 self.assertTrue(env.task_runtime_debug_state()["complete"])
                 self.assertEqual(env.get_obs()["prompt"], "finished")
-                _, reward, terminated, truncated, step_info = env.step(
-                    env.get_state(), render_obs=False
-                )
+                _, reward, terminated, truncated, step_info = env.step(env.get_state(), render_obs=False)
                 self.assertEqual(reward, 0)
                 self.assertFalse(terminated)
                 self.assertTrue(truncated)
@@ -190,13 +172,9 @@ class DrawerCustomSpecTest(unittest.TestCase):
                     self.assertEqual(initial.num_worlds, 1)
                     self.assertIs(env.evaluate_task(), initial)
                 else:
-                    with self.assertRaisesRegex(
-                        RuntimeError, "requires reset randomization metadata"
-                    ):
+                    with self.assertRaisesRegex(RuntimeError, "requires reset randomization metadata"):
                         env.evaluate_task()
-                _, info = env.reset(
-                    seed=6, options={"randomization": {"target_count": 2}}
-                )
+                _, info = env.reset(seed=6, options={"randomization": {"target_count": 2}})
                 first, second = info["randomization"].metadata["target_sequence"]
                 self.assertIs(env._step_evaluator, env._task_evaluator)
                 self.deposit(env, first)
@@ -206,25 +184,17 @@ class DrawerCustomSpecTest(unittest.TestCase):
                     wraps=env._step_evaluator.evaluate_qpos_batch,
                 ) as evaluate:
                     for expected_calls in (3, 6):
-                        _, reward, _, _, step_info = env.step(
-                            env.get_state(), render_obs=False
-                        )
+                        _, reward, _, _, step_info = env.step(env.get_state(), render_obs=False)
                         self.assertEqual(evaluate.call_count, expected_calls)
                         self.assertAlmostEqual(reward, expected_reward)
                         self.assertEqual(step_info["task_reward"], reward)
-                        self.assertEqual(
-                            step_info["task_eval"]["completed_target_count"], 1
-                        )
+                        self.assertEqual(step_info["task_eval"]["completed_target_count"], 1)
                         self.assertEqual(env.prompt, f"find the {second['label']}")
                         for _ in range(3):
-                            self.assertAlmostEqual(
-                                env.evaluate_task().scalar_reward(), expected_reward
-                            )
+                            self.assertAlmostEqual(env.evaluate_task().scalar_reward(), expected_reward)
                             cached_reward, cached_info = env._task_step_info()
                             self.assertAlmostEqual(cached_reward, expected_reward)
-                            self.assertEqual(
-                                cached_info["task_eval"]["completed_target_count"], 1
-                            )
+                            self.assertEqual(cached_info["task_eval"]["completed_target_count"], 1)
                         self.assertEqual(evaluate.call_count, expected_calls)
 
     def test_fresh_fixed_count_rejects_before_state_changes_then_accepts_recordings(
@@ -279,14 +249,10 @@ class DrawerCustomSpecTest(unittest.TestCase):
                             ]
                         )
                     for attempt in attempts:
-                        with self.assertRaisesRegex(
-                            ValueError, "requires target_count=2"
-                        ):
+                        with self.assertRaisesRegex(ValueError, "requires target_count=2"):
                             attempt()
                         for name, values in physical.items():
-                            np.testing.assert_array_equal(
-                                getattr(env.data, name), values
-                            )
+                            np.testing.assert_array_equal(getattr(env.data, name), values)
                         self.assertEqual(env.data.time, 12)
                         self.assertEqual(env.cur_step, 7)
                         self.assertEqual(env.np_random.bit_generator.state, rng)
@@ -302,9 +268,7 @@ class DrawerCustomSpecTest(unittest.TestCase):
                         self.assertIsNone(env._episode_restorer)
                         self.assertIsNone(env._step_task_eval)
                         self.assertIs(getattr(env, "_task_randomizer", None), sampler)
-                        np.testing.assert_array_equal(
-                            source._completed_target_count, [0]
-                        )
+                        np.testing.assert_array_equal(source._completed_target_count, [0])
 
                     _, info = env.reset(seed=6)
                     record = json.loads(json.dumps(info["randomization"].to_dict()))
@@ -312,24 +276,16 @@ class DrawerCustomSpecTest(unittest.TestCase):
                     self.assertEqual(env.task_runtime_debug_state()["target_count"], 2)
                     self.deposit(env, record["metadata"]["target_sequence"][0])
                     env.advance_physics(1)
-                    self.assertEqual(
-                        env.task_runtime_debug_state()["completed_target_count"], 1
-                    )
+                    self.assertEqual(env.task_runtime_debug_state()["completed_target_count"], 1)
                     env.reset(randomize=False)
                     np.testing.assert_array_equal(env.data.qpos, initial)
-                    self.assertEqual(
-                        env.task_runtime_debug_state()["completed_target_count"], 0
-                    )
+                    self.assertEqual(env.task_runtime_debug_state()["completed_target_count"], 0)
                     owner = env._episode_restorer
                     env.reset(seed=0)
-                    owner.apply(
-                        env.model, env.data, RandomizationState.from_dict(record)
-                    )
+                    owner.apply(env.model, env.data, RandomizationState.from_dict(record))
                     np.testing.assert_array_equal(env.data.qpos, initial)
                     self.assertEqual(env.task_runtime_debug_state()["target_count"], 2)
-                    self.assertEqual(
-                        env.task_runtime_debug_state()["completed_target_count"], 0
-                    )
+                    self.assertEqual(env.task_runtime_debug_state()["completed_target_count"], 0)
 
     def test_compatible_compiled_episode_uses_native_single_target(self):
         for scoring in (None, "multi_drawer_target_in_bin"):
@@ -345,25 +301,17 @@ class DrawerCustomSpecTest(unittest.TestCase):
                             env_task="multi_drawer_search",
                             prompt="find the target",
                             evaluator_name=scoring,
-                            reset_request=(("target_count", 2),)
-                            if not fixed_count
-                            else (),
-                            reset_constraints=(("target_count", 1),)
-                            if fixed_count
-                            else (),
+                            reset_request=(("target_count", 2),) if not fixed_count else (),
+                            reset_constraints=(("target_count", 1),) if fixed_count else (),
                         )
                         env = self.make_env(task, enabled)
                         if scoring is not None:
-                            self.assertEqual(
-                                env.evaluate_task().metrics["target_count"][0], 1
-                            )
+                            self.assertEqual(env.evaluate_task().metrics["target_count"][0], 1)
                         _, info = env.reset(seed=12, randomize=False)
                         self.assertNotIn("randomization", info)
                         self.assertIsNone(env._last_randomization)
                         self.assertIsNone(env._episode_restorer)
-                        self.assertEqual(
-                            env.task_runtime_debug_state()["target_count"], 1
-                        )
+                        self.assertEqual(env.task_runtime_debug_state()["target_count"], 1)
                         self.assertEqual(env.prompt, "find the target object")
                         self.deposit(env, {"joint": "drawer_search_target_joint"})
                         env.advance_physics(1)
@@ -376,9 +324,7 @@ class DrawerCustomSpecTest(unittest.TestCase):
                             self.assertTrue(env.evaluate_task().scalar_success())
                         env.reset(randomize=False)
                         self.assertEqual(env.prompt, "find the target object")
-                        self.assertEqual(
-                            env.task_runtime_debug_state()["completed_target_count"], 0
-                        )
+                        self.assertEqual(env.task_runtime_debug_state()["completed_target_count"], 0)
 
     def test_incompatible_reward_source_rejects_as_a_configuration_error(self):
         class NoDrawerProgressEvaluator:
@@ -440,9 +386,7 @@ class DrawerCustomSpecTest(unittest.TestCase):
                         camera_width=4,
                     )
                     try:
-                        template_id = mujoco.mj_name2id(
-                            env.model, mujoco.mjtObj.mjOBJ_BODY, "drawer_body"
-                        )
+                        template_id = mujoco.mj_name2id(env.model, mujoco.mjtObj.mjOBJ_BODY, "drawer_body")
                         self.assertEqual(template_id >= 0, not enabled)
                         model, data, source = (
                             env.model,
@@ -453,9 +397,7 @@ class DrawerCustomSpecTest(unittest.TestCase):
                         rng = copy.deepcopy(env.np_random.bit_generator.state)
                         initial_qpos = env.data.qpos.copy()
                         env.data.time = 12
-                        with self.assertRaisesRegex(
-                            ValueError, "requires target_count=2"
-                        ):
+                        with self.assertRaisesRegex(ValueError, "requires target_count=2"):
                             env.reset(seed=123, randomize=False)
                         self.assertIs(env.model, model)
                         self.assertIs(env.data, data)
@@ -469,14 +411,10 @@ class DrawerCustomSpecTest(unittest.TestCase):
 
                         _, info = env.reset(seed=6)
                         self.assertEqual(
-                            mujoco.mj_name2id(
-                                env.model, mujoco.mjtObj.mjOBJ_BODY, "drawer_body"
-                            ),
+                            mujoco.mj_name2id(env.model, mujoco.mjtObj.mjOBJ_BODY, "drawer_body"),
                             -1,
                         )
-                        first, second = info["randomization"].metadata[
-                            "target_sequence"
-                        ]
+                        first, second = info["randomization"].metadata["target_sequence"]
                         self.assertEqual(env.prompt, f"find the {first['label']}")
                         self.deposit(env, first)
                         env.advance_physics(1)
@@ -484,17 +422,13 @@ class DrawerCustomSpecTest(unittest.TestCase):
                             env.task_runtime_debug_state()["completed_target_count"],
                             1,
                         )
-                        self.assertEqual(
-                            env.get_obs()["prompt"], f"find the {second['label']}"
-                        )
+                        self.assertEqual(env.get_obs()["prompt"], f"find the {second['label']}")
                         if scoring is None:
                             self.assertIsNone(env.evaluate_task())
                             self.assertIsNone(env._task_evaluator)
                         else:
                             self.assertEqual(
-                                env.evaluate_task().metrics["completed_target_count"][
-                                    0
-                                ],
+                                env.evaluate_task().metrics["completed_target_count"][0],
                                 1,
                             )
                     finally:

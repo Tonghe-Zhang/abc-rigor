@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import copy
+import itertools
 
 import mujoco
 import numpy as np
 
 from abc_sim.task_eval.interrupted import InterruptedPickupEvaluator
+
+_OBSERVATION_GENERATIONS = itertools.count()
 
 
 class InterruptedInstructionRuntime:
@@ -21,6 +24,7 @@ class InterruptedInstructionRuntime:
             evaluator = make_task_evaluator(model, spec)
         if not isinstance(evaluator, InterruptedPickupEvaluator):
             raise ValueError("Interrupted instructions require their native evaluator.")
+        self._progress_source = evaluator
         return evaluator
 
     def retained_randomization(self):
@@ -30,6 +34,9 @@ class InterruptedInstructionRuntime:
         self._prompt = episode["prompt"]
         self._revised_prompt = episode["interruption"]["prompt"]
         self._switched = False
+        self._relative = episode["interruption"]["kind"] == "relative"
+        self._observation_generation = next(_OBSERVATION_GENERATIONS)
+        self._revised_observed = False
         # Store the actual settled initial scene, so return-to-origin does not
         # use a mesh's unsettled spawn center. Replay restores these same poses.
         if not randomization.metadata.get("interruption_initial_settled", False):
@@ -46,21 +53,13 @@ class InterruptedInstructionRuntime:
                 table_supported = any(
                     contact.dist <= 0
                     and (
-                        (
-                            int(contact.geom1) == table
-                            and int(model.geom_bodyid[contact.geom2]) == first
-                        )
-                        or (
-                            int(contact.geom2) == table
-                            and int(model.geom_bodyid[contact.geom1]) == first
-                        )
+                        (int(contact.geom1) == table and int(model.geom_bodyid[contact.geom2]) == first)
+                        or (int(contact.geom2) == table and int(model.geom_bodyid[contact.geom1]) == first)
                     )
                     for contact in data.contact[: data.ncon]
                 )
                 stable = (
-                    table_supported
-                    and np.linalg.norm(velocity[:3]) <= 0.01
-                    and np.linalg.norm(velocity[3:]) <= 0.10
+                    table_supported and np.linalg.norm(velocity[:3]) <= 0.01 and np.linalg.norm(velocity[3:]) <= 0.10
                 )
                 if stable:
                     if stable_since is None:
@@ -70,9 +69,7 @@ class InterruptedInstructionRuntime:
                 else:
                     stable_since = None
             else:
-                raise RuntimeError(
-                    "Interrupted task target did not settle before reset."
-                )
+                raise RuntimeError("Interrupted task target did not settle before reset.")
             data.time = start_time
             settled_poses = {}
             for joint_name, pose in randomization.object_states.items():
@@ -101,8 +98,36 @@ class InterruptedInstructionRuntime:
     def observation_prompt(self):
         return self._revised_prompt if self._switched else self._prompt
 
+    def start_observation_phase(self, data, *, paced=True):
+        pass
+
+    def observation_token(self, data):
+        return self._observation_generation, int(self._switched)
+
+    def acknowledge_observation(self, data, token):
+        expected = self.observation_token(data)
+        if expected is None or not self._switched or token != expected or self._revised_observed:
+            return False
+        self._revised_observed = True
+        return True
+
+    def begin_observed_action(self, data, token, observed_prompt):
+        """Arm revised-task events when an action uses the revised instruction."""
+        expected = self.observation_token(data)
+        if (
+            expected is None
+            or token is None
+            or token[0] != expected[0]
+            or not self._switched
+            or observed_prompt != self._revised_prompt
+        ):
+            return False
+        self._progress_source.begin_revised_action(data)
+        return True
+
     def debug_state(self):
         return {
             "interruption_switched": self._switched,
+            "revised_instruction_observed": self._revised_observed,
             "display_prompt": self.observation_prompt(),
         }

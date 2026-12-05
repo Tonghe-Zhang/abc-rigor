@@ -174,13 +174,13 @@
           <geom name="top_drawer_source_col_04" type="box" pos="0.001548 0.08874 -0.111036" quat="0.70711 0 0.70711 0" size="0.00435604 0.0395404 0.0987969" class="drawer_col"/>
           <geom name="top_drawer_source_col_05" type="box" pos="0.001548 0.08874 0.111588" quat="0.70711 0 0.70711 0" size="0.00435604 0.0395404 0.0987969" class="drawer_col"/>
         </body>
-        <geom name="top_handle_bar_visual" type="capsule" fromto="-0.050 -0.165 0.29602 0.050 -0.165 0.29602" size="0.0065" material="short_cabinet_handle" group="2" contype="0" conaffinity="0" density="0"/>
-        <geom name="top_handle_left_mount_visual" type="capsule" fromto="-0.050 -0.120 0.29602 -0.050 -0.165 0.29602" size="0.0065" material="short_cabinet_handle" group="2" contype="0" conaffinity="0" density="0"/>
-        <geom name="top_handle_right_mount_visual" type="capsule" fromto="0.050 -0.120 0.29602 0.050 -0.165 0.29602" size="0.0065" material="short_cabinet_handle" group="2" contype="0" conaffinity="0" density="0"/>
-        <geom name="top_handle_collision" type="capsule" fromto="-0.050 -0.165 0.29602 0.050 -0.165 0.29602" size="0.0065" class="drawer_col" friction="3.0 0.1 0.01" priority="2"/>
-        <geom name="top_handle_left_mount_collision" type="capsule" fromto="-0.050 -0.120 0.29602 -0.050 -0.165 0.29602" size="0.0065" class="drawer_col" friction="3.0 0.1 0.01" priority="2"/>
-        <geom name="top_handle_right_mount_collision" type="capsule" fromto="0.050 -0.120 0.29602 0.050 -0.165 0.29602" size="0.0065" class="drawer_col" friction="3.0 0.1 0.01" priority="2"/>
-        <site name="top_handle" pos="0 -0.143 0.29602" size="0.058 0.030 0.014" type="box" rgba="0 0 0 0" group="4"/>
+        <geom name="top_handle_bar_visual" type="capsule" fromto="-0.050 -0.150 0.29602 0.050 -0.150 0.29602" size="0.0065" material="short_cabinet_handle" group="2" contype="0" conaffinity="0" density="0"/>
+        <geom name="top_handle_left_mount_visual" type="capsule" fromto="-0.050 -0.120 0.29602 -0.050 -0.150 0.29602" size="0.0065" material="short_cabinet_handle" group="2" contype="0" conaffinity="0" density="0"/>
+        <geom name="top_handle_right_mount_visual" type="capsule" fromto="0.050 -0.120 0.29602 0.050 -0.150 0.29602" size="0.0065" material="short_cabinet_handle" group="2" contype="0" conaffinity="0" density="0"/>
+        <geom name="top_handle_collision" type="capsule" fromto="-0.050 -0.150 0.29602 0.050 -0.150 0.29602" size="0.0065" class="drawer_col" friction="3.0 0.1 0.01" priority="2"/>
+        <geom name="top_handle_left_mount_collision" type="capsule" fromto="-0.050 -0.120 0.29602 -0.050 -0.150 0.29602" size="0.0065" class="drawer_col" friction="3.0 0.1 0.01" priority="2"/>
+        <geom name="top_handle_right_mount_collision" type="capsule" fromto="0.050 -0.120 0.29602 0.050 -0.150 0.29602" size="0.0065" class="drawer_col" friction="3.0 0.1 0.01" priority="2"/>
+        <site name="top_handle" pos="0 -0.135 0.29602" size="0.058 0.022 0.014" type="box" rgba="0 0 0 0" group="4"/>
       </body>
 
       <body name="link_middle_drawer_low">
@@ -194,13 +194,13 @@
           <geom name="middle_drawer_source_col_04" type="box" pos="0.001548 -0.00324 -0.111036" quat="0.70711 0 0.70711 0" size="0.00435604 0.0395404 0.0987969" class="drawer_col"/>
           <geom name="middle_drawer_source_col_05" type="box" pos="0.001548 -0.00324 0.111588" quat="0.70711 0 0.70711 0" size="0.00435604 0.0395404 0.0987969" class="drawer_col"/>
         </body>
-        <geom name="middle_handle_bar_visual" type="capsule" fromto="-0.050 -0.165 0.20404 0.050 -0.165 0.20404" size="0.0065" material="short_cabinet_handle" group="2" contype="0" conaffinity="0" density="0"/>
-        <geom name="middle_handle_left_mount_visual" type="capsule" fromto="-0.050 -0.120 0.20404 -0.050 -0.165 0.20404" size="0.0065" material="short_cabinet_handle" group="2" contype="0" conaffinity="0" density="0"/>
-        <geom name="middle_handle_right_mount_visual" type="capsule" fromto="0.050 -0.120 0.20404 0.050 -0.165 0.20404" size="0.0065" material="short_cabinet_handle" group="2" contype="0" conaffinity="0" density="0"/>
-        <geom name="middle_handle_collision" type="capsule" fromto="-0.050 -0.165 0.20404 0.050 -0.165 0.20404" size="0.0065" class="drawer_col" friction="3.0 0.1 0.01" priority="2"/>
-        <geom name="middle_handle_left_mount_collision" type="capsule" fromto="-0.050 -0.120 0.20404 -0.050 -0.165 0.20404" size="0.0065" class="drawer_col" friction="3.0 0.1 0.01" priority="2"/>
-        <geom name="middle_handle_right_mount_collision" type="capsule" fromto="0.050 -0.120 0.20404 0.050 -0.165 0.20404" size="0.0065" class="drawer_col" friction="3.0 0.1 0.01" priority="2"/>
-        <site name="mid_handle" pos="0 -0.143 0.20404" size="0.058 0.030 0.014" type="box" rgba="0 0 0 0" group="4"/>
+        <geom name="middle_handle_bar_visual" type="capsule" fromto="-0.050 -0.150 0.20404 0.050 -0.150 0.20404" size="0.0065" material="short_cabinet_handle" group="2" contype="0" conaffinity="0" density="0"/>
+        <geom name="middle_handle_left_mount_visual" type="capsule" fromto="-0.050 -0.120 0.20404 -0.050 -0.150 0.20404" size="0.0065" material="short_cabinet_handle" group="2" contype="0" conaffinity="0" density="0"/>
+        <geom name="middle_handle_right_mount_visual" type="capsule" fromto="0.050 -0.120 0.20404 0.050 -0.150 0.20404" size="0.0065" material="short_cabinet_handle" group="2" contype="0" conaffinity="0" density="0"/>
+        <geom name="middle_handle_collision" type="capsule" fromto="-0.050 -0.150 0.20404 0.050 -0.150 0.20404" size="0.0065" class="drawer_col" friction="3.0 0.1 0.01" priority="2"/>
+        <geom name="middle_handle_left_mount_collision" type="capsule" fromto="-0.050 -0.120 0.20404 -0.050 -0.150 0.20404" size="0.0065" class="drawer_col" friction="3.0 0.1 0.01" priority="2"/>
+        <geom name="middle_handle_right_mount_collision" type="capsule" fromto="0.050 -0.120 0.20404 0.050 -0.150 0.20404" size="0.0065" class="drawer_col" friction="3.0 0.1 0.01" priority="2"/>
+        <site name="mid_handle" pos="0 -0.135 0.20404" size="0.058 0.022 0.014" type="box" rgba="0 0 0 0" group="4"/>
       </body>
 
       <body name="link_bottom_drawer_low">
@@ -214,13 +214,13 @@
           <geom name="bottom_drawer_source_col_04" type="box" pos="0.001548 -0.09788 -0.111036" quat="0.70711 0 0.70711 0" size="0.00435604 0.0395404 0.0987969" class="drawer_col"/>
           <geom name="bottom_drawer_source_col_05" type="box" pos="0.001548 -0.09788 0.111588" quat="0.70711 0 0.70711 0" size="0.00435604 0.0395404 0.0987969" class="drawer_col"/>
         </body>
-        <geom name="bottom_handle_bar_visual" type="capsule" fromto="-0.050 -0.165 0.1094 0.050 -0.165 0.1094" size="0.0065" material="short_cabinet_handle" group="2" contype="0" conaffinity="0" density="0"/>
-        <geom name="bottom_handle_left_mount_visual" type="capsule" fromto="-0.050 -0.120 0.1094 -0.050 -0.165 0.1094" size="0.0065" material="short_cabinet_handle" group="2" contype="0" conaffinity="0" density="0"/>
-        <geom name="bottom_handle_right_mount_visual" type="capsule" fromto="0.050 -0.120 0.1094 0.050 -0.165 0.1094" size="0.0065" material="short_cabinet_handle" group="2" contype="0" conaffinity="0" density="0"/>
-        <geom name="bottom_handle_collision" type="capsule" fromto="-0.050 -0.165 0.1094 0.050 -0.165 0.1094" size="0.0065" class="drawer_col" friction="3.0 0.1 0.01" priority="2"/>
-        <geom name="bottom_handle_left_mount_collision" type="capsule" fromto="-0.050 -0.120 0.1094 -0.050 -0.165 0.1094" size="0.0065" class="drawer_col" friction="3.0 0.1 0.01" priority="2"/>
-        <geom name="bottom_handle_right_mount_collision" type="capsule" fromto="0.050 -0.120 0.1094 0.050 -0.165 0.1094" size="0.0065" class="drawer_col" friction="3.0 0.1 0.01" priority="2"/>
-        <site name="bot_handle" pos="0 -0.143 0.1094" size="0.058 0.030 0.014" type="box" rgba="0 0 0 0" group="4"/>
+        <geom name="bottom_handle_bar_visual" type="capsule" fromto="-0.050 -0.150 0.1094 0.050 -0.150 0.1094" size="0.0065" material="short_cabinet_handle" group="2" contype="0" conaffinity="0" density="0"/>
+        <geom name="bottom_handle_left_mount_visual" type="capsule" fromto="-0.050 -0.120 0.1094 -0.050 -0.150 0.1094" size="0.0065" material="short_cabinet_handle" group="2" contype="0" conaffinity="0" density="0"/>
+        <geom name="bottom_handle_right_mount_visual" type="capsule" fromto="0.050 -0.120 0.1094 0.050 -0.150 0.1094" size="0.0065" material="short_cabinet_handle" group="2" contype="0" conaffinity="0" density="0"/>
+        <geom name="bottom_handle_collision" type="capsule" fromto="-0.050 -0.150 0.1094 0.050 -0.150 0.1094" size="0.0065" class="drawer_col" friction="3.0 0.1 0.01" priority="2"/>
+        <geom name="bottom_handle_left_mount_collision" type="capsule" fromto="-0.050 -0.120 0.1094 -0.050 -0.150 0.1094" size="0.0065" class="drawer_col" friction="3.0 0.1 0.01" priority="2"/>
+        <geom name="bottom_handle_right_mount_collision" type="capsule" fromto="0.050 -0.120 0.1094 0.050 -0.150 0.1094" size="0.0065" class="drawer_col" friction="3.0 0.1 0.01" priority="2"/>
+        <site name="bot_handle" pos="0 -0.135 0.1094" size="0.058 0.022 0.014" type="box" rgba="0 0 0 0" group="4"/>
       </body>
     </body>
 

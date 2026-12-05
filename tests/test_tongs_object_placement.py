@@ -56,7 +56,6 @@ class Draws:
 @pytest.fixture
 def scene(monkeypatch, tmp_path):
     # Only the asset geometry interfaces are needed; class construction never builds a model.
-    monkeypatch.setitem(sys.modules, "mujoco", SimpleNamespace())
     namespace = SimpleNamespace(
         BE=SimpleNamespace(),
         ARM_BASES=((0.2525, 0.31), (0.2525, -0.31)),
@@ -115,6 +114,53 @@ def channel():
         (corners((-0.5, 0.5, 0.06, 0.5), 0.7, 0, 0), 0.03),
         (corners((-0.5, 0.5, -0.5, -0.06), 0.7, 0, 0), 0.03),
     ]
+
+
+@pytest.mark.parametrize("dest", ["bag", "tray", "bowl"])
+@pytest.mark.parametrize("n_targets", [1, 2, 3])
+def test_target_and_distractor_pools_exclude_bread(scene, monkeypatch, dest, n_targets):
+    catalogue = [
+        {"name": name}
+        for name in (
+            "croissant",
+            "bun",
+            "yellow_block",
+            "blue_cube",
+            "orange",
+            "mango",
+            "toy_car",
+            "paint_jar",
+            "glass_jar",
+            "scrub_brush",
+            "screwdriver",
+        )
+    ]
+    monkeypatch.setattr(sys.modules["pick_env"], "catalogue", lambda: catalogue, raising=False)
+
+    def receptacle(env):
+        env.rec = {"kind": env.dest}
+
+    class PackBuilder:
+        def __init__(self, **kwargs):
+            self.params = {"breads": [{"label": "bread"} for _ in range(kwargs["n_breads"])]}
+            objects = self._tpool + self._dpool[: self.n_dis]
+            self.pp_objects = [(f"pp_o{i}", obj, ()) for i, obj in enumerate(objects)]
+            self._layout_attempts = 1
+
+    monkeypatch.setattr(sys.modules["bread_tasks"], "BreadPlaceEnv", PackBuilder, raising=False)
+    monkeypatch.setattr(scene.cls, "_rec_params", receptacle)
+    for seed in range(16):
+        env = scene.cls(seed=seed, dest=dest, n_targets=n_targets, bowl_dir="unused-by-builder")
+        params = env.params["pick_place"]
+        assert params["n_breads"] == 0
+        assert env.params["breads"] == []
+        assert len(params["targets"]) == n_targets
+        assert all(target["kind"] == "object" for target in params["targets"])
+        assert 2 <= len(params["distractors"]) <= 4
+        objects = params["targets"] + params["distractors"]
+        classes = [scene.module.obj_class(obj["name"]) for obj in objects]
+        assert "bread" not in classes
+        assert len(set(classes)) == len(classes)
 
 
 def test_collision_bounds_use_recorded_rest_orientation_and_footprint_center(scene):

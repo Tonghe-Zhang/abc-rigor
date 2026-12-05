@@ -1,13 +1,12 @@
 """Ordered drawer retrieval and episode-unique exploration reward regressions."""
 
 import copy
-from types import SimpleNamespace
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import mujoco
 import numpy as np
-
 from abc_sim.config import RobotSystemConfig
 from abc_sim.env import MuJoCoYAMEnv
 from abc_sim.randomization.core import RandomizationState, SceneRandomizer
@@ -48,6 +47,7 @@ class DrawerRewardsTest(unittest.TestCase):
         self.data = mujoco.MjData(self.model)
         self.metadata = {
             "target_count": 2,
+            "stack_count": 2,
             "active_drawers": [f"d{i}" for i in range(6)],
             "drawer_joints": [f"drawer{i}" for i in range(6)],
             "target_sequence": [
@@ -82,9 +82,7 @@ class DrawerRewardsTest(unittest.TestCase):
         return self.score()
 
     def make_env(self, task="multi_drawer_search_2_shaped"):
-        with mock.patch.object(
-            MuJoCoYAMEnv, "setup_model", lambda env: env._bind_model(self.model)
-        ):
+        with mock.patch.object(MuJoCoYAMEnv, "setup_model", lambda env: env._bind_model(self.model)):
             env = MuJoCoYAMEnv(RobotSystemConfig(), render_cameras=False)
         env.get_init_q = lambda: np.zeros(0)
         env.set_task(task)
@@ -122,16 +120,15 @@ class DrawerRewardsTest(unittest.TestCase):
         self.assertAlmostEqual(self.open(0).reward[0], 0.05)
         self.data.qpos[self.model.joint("drawer0").qposadr[0]] = 0
         self.score()
-        self.assertAlmostEqual(self.open(0).reward[0], 0.05)
-        self.assertAlmostEqual(self.open(4).reward[0], 0.10)
+        self.assertAlmostEqual(self.open(0).reward[0], 0.0)
+        self.assertAlmostEqual(self.open(4).reward[0], 0.05)
         result = self.open(5)
-        self.assertAlmostEqual(result.reward[0], 0.10)
+        self.assertAlmostEqual(result.reward[0], 0.05)
+        self.assertEqual(result.metrics["revoked_drawer_credit_count"][0], 1)
         self.assertEqual(result.metrics["opened_drawer_count"][0], 3)
-        self.assertAlmostEqual(
-            self.deposit("drawer_search_target_joint").reward[0], 0.475
-        )
+        self.assertAlmostEqual(self.deposit("drawer_search_target_joint").reward[0], 0.425)
         # The second target's drawer was already opened without credit.
-        self.assertAlmostEqual(self.open(1).reward[0], 0.475)
+        self.assertAlmostEqual(self.open(1).reward[0], 0.425)
         result = self.deposit("second_joint")
         self.assertEqual(result.reward[0], 1)
         self.assertTrue(result.success[0])
@@ -171,9 +168,7 @@ class DrawerRewardsTest(unittest.TestCase):
                 result = self.score()
                 self.assertEqual(result.metrics["completed_target_count"][0], 1)
                 self.assertEqual(result.metrics["opened_drawer_count"][0], 2)
-                self.assertAlmostEqual(
-                    result.metrics["drawer_opening_bonus"][0], expected_bonus
-                )
+                self.assertAlmostEqual(result.metrics["drawer_opening_bonus"][0], expected_bonus)
                 self.assertAlmostEqual(result.reward[0], expected_reward)
                 # The next observation uses the newly selected target.
                 result = self.open(1)
@@ -196,9 +191,7 @@ class DrawerRewardsTest(unittest.TestCase):
         replay = self.make_evaluator(ShapedMultiDrawerSearchEvaluator)
         actual = [replay.evaluate_qpos_batch(qpos[None]).reward for qpos in states]
         np.testing.assert_array_equal(actual, expected)
-        np.testing.assert_array_equal(
-            replay._opened_drawers, self.evaluator._opened_drawers
-        )
+        np.testing.assert_array_equal(replay._opened_drawers, self.evaluator._opened_drawers)
 
     def test_runtime_and_reward_share_progress_at_each_tick(self):
         env = self.make_env()
@@ -208,12 +201,8 @@ class DrawerRewardsTest(unittest.TestCase):
         env.data.qvel[target.dofadr[0]] = 10
         # Physics carries the target through the bin and out within this action.
         with (
-            mock.patch.object(
-                env, "_update_step_task_eval", wraps=env._update_step_task_eval
-            ) as observe,
-            mock.patch(
-                "abc_sim.env.mujoco.mj_fwdPosition", wraps=mujoco.mj_fwdPosition
-            ) as refresh,
+            mock.patch.object(env, "_update_step_task_eval", wraps=env._update_step_task_eval) as observe,
+            mock.patch("abc_sim.env.mujoco.mj_fwdPosition", wraps=mujoco.mj_fwdPosition) as refresh,
         ):
             _, reward, _, _, info = env.step(np.zeros(0), render_obs=False)
         self.assertEqual(observe.call_count, 17)
@@ -230,22 +219,16 @@ class DrawerRewardsTest(unittest.TestCase):
             with self.subTest(task=task):
                 env = self.make_env(task)
                 env.reset(seed=4)
-                env.data.qpos[
-                    env.model.joint("drawer_search_target_joint").qposadr[0]
-                ] = 0
+                env.data.qpos[env.model.joint("drawer_search_target_joint").qposadr[0]] = 0
                 env.advance_physics(1)
-                self.assertEqual(
-                    env.task_runtime_debug_state()["completed_target_count"], 1
-                )
+                self.assertEqual(env.task_runtime_debug_state()["completed_target_count"], 1)
                 _, info = env.reset(randomize=False)
                 self.assertNotIn("randomization", info)
                 state = env.task_runtime_debug_state()
                 self.assertEqual(state["target_count"], 2)
                 self.assertEqual(state["completed_target_count"], 0)
                 self.assertEqual(env._step_task_eval.metrics["target_count"][0], 2)
-                self.assertEqual(
-                    env._step_task_eval.metrics["completed_target_count"][0], 0
-                )
+                self.assertEqual(env._step_task_eval.metrics["completed_target_count"][0], 0)
                 self.assertEqual(env._step_task_eval.reward[0], 0)
                 self.assertEqual(env.prompt, "find the apple")
 
@@ -254,9 +237,7 @@ class DrawerRewardsTest(unittest.TestCase):
         env.reset(seed=4)
         env.data.qpos[env.model.joint("drawer0").qposadr[0]] = 0.15
         env.advance_physics(1)
-        self.assertAlmostEqual(
-            env._step_task_eval.metrics["drawer_opening_bonus"][0], 0.05
-        )
+        self.assertAlmostEqual(env._step_task_eval.metrics["drawer_opening_bonus"][0], 0.05)
         metadata = copy.deepcopy(self.metadata)
         metadata["target_sequence"].reverse()
         state = RandomizationState(seed=8, object_states={}, metadata=metadata)
@@ -318,9 +299,7 @@ class DrawerRewardsTest(unittest.TestCase):
                     captured.append(selection["target_sequence"])
                     raise SelectionCaptured
 
-                with mock.patch.object(
-                    randomizer, "_sample_selections", side_effect=capture
-                ):
+                with mock.patch.object(randomizer, "_sample_selections", side_effect=capture):
                     with self.assertRaises(SelectionCaptured):
                         env.reset(seed=0, options={"randomization": request})
                 self.assertEqual(len(captured[0]), 2)
@@ -355,9 +334,7 @@ class DrawerRewardsTest(unittest.TestCase):
         metadata = copy.deepcopy(self.metadata)
         metadata["target_sequence"] = metadata["target_sequence"][:1]
         with self.assertRaisesRegex(ValueError, "target sequence length"):
-            self.evaluator.configure_from_randomization(
-                self.model, SimpleNamespace(metadata=metadata)
-            )
+            self.evaluator.configure_from_randomization(self.model, SimpleNamespace(metadata=metadata))
 
     def test_replay_task_preflight_precedes_transient_reset(self):
         env = self.make_env()
@@ -388,21 +365,28 @@ class DrawerRewardsTest(unittest.TestCase):
         default_counts = set()
         for seed in range(25):
             _, default = randomizer._sample_selections(np.random.default_rng(seed))
-            _, explicit = randomizer._sample_selections(
-                np.random.default_rng(seed), target_count=2
-            )
+            _, explicit = randomizer._sample_selections(np.random.default_rng(seed), target_count=2)
             default_counts.add(len(default["target_sequence"]))
             self.assertEqual(len(explicit["target_sequence"]), 2)
         self.assertEqual(default_counts, {2, 3, 4})
-        self.assertEqual(self.spec.reset_request_options(), {"target_count": 2})
+        self.assertEqual(
+            self.spec.reset_request_options(),
+            {
+                "target_count": 2,
+                "stack_count": 2,
+                "drawer_properties": {
+                    "drawer_material": "random",
+                    "handle_material": "random",
+                    "slide_profile": "medium",
+                },
+            },
+        )
         self.assertIsNone(get_task_spec("multi_drawer_search").reset_request_options())
         native = get_task_spec("multi_drawer_search")
         self.assertIs(get_task_spec(native.prompt), native)
         for count in (1, 2, 3, 4):
             self.assertEqual(
-                get_task_spec("multi_drawer_search").resolve_reset_request(
-                    {"target_count": count}
-                ),
+                get_task_spec("multi_drawer_search").resolve_reset_request({"target_count": count}),
                 {"target_count": count},
             )
         for count in (0, 5, True, 2.5):

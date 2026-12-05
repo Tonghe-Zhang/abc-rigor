@@ -312,6 +312,16 @@ class InterruptedFixture(Fixture):
         table = root.find(".//geom[@name='conveyor_belt_surface']")
         table.set("name", "table_plane")
         table.set("size", "1 1 .015")
+        container = root.find(".//body[@name='conveyor_bin']")
+        container.set("pos", ".4 0 .025")
+        ET.SubElement(
+            container,
+            "site",
+            name="clutter_bin_goal",
+            type="box",
+            size=".10 .15 .16",
+            pos="0 0 .09",
+        )
         self.model = mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
         self.data = mujoco.MjData(self.model)
         self.evaluator = InterruptedClutterEvaluator(
@@ -319,13 +329,17 @@ class InterruptedFixture(Fixture):
         )
         metadata = {
             "prompt": "Pick up the first object.",
+            "target_box_body": "conveyor_bin",
+            "target_box_goal_site": "clutter_bin_goal",
+            "target_box_floor_geom": "conveyor_bin_bottom",
             "objects": [{"name": f"conveyor_object_{i}"} for i in (1, 2)],
             "interruption": {
                 "kind": "clutter",
                 "delay_s": 1.0,
                 "first_body": "conveyor_object_1",
                 "second_body": "conveyor_object_2",
-                "prompt": "Return the first object and pick up the second.",
+                "prompt": "Return the first object, then pick up the second and place it in the bin.",
+                "reward_version": "interrupted_clutter_bin_v2",
             },
         }
         state = SimpleNamespace(metadata=metadata, object_states={})
@@ -343,7 +357,7 @@ class InterruptedFixture(Fixture):
         return result
 
 
-@pytest.mark.parametrize("distance, expected", [(0.049, 0.7), (0.051, 0.5), (0.099, 0.5), (0.101, 0.3)])
+@pytest.mark.parametrize("distance, expected", [(0.049, 0.2), (0.051, 0.1), (0.099, 0.1), (0.101, 0.05)])
 def test_interrupted_clutter_current_return_bands_and_one_shot_clock(distance, expected):
     fixture = InterruptedFixture()
     assert fixture.sample().scalar_reward() == 0.0
@@ -351,13 +365,15 @@ def test_interrupted_clutter_current_return_bands_and_one_shot_clock(distance, e
     first_time = fixture.evaluator._first_lift_at
     assert fixture.sample(0.9).scalar_reward() == pytest.approx(0.1)
     fixture.sample(0.2)
+    fixture.evaluator.begin_revised_action(fixture.data)
     fixture.move(1, [distance, 0.42, 0.0345])
     fixture.arm("left", [2, 0, 2])
     result = fixture.sample(0.1)
     assert result.metrics["return_credit"] == expected
     assert fixture.evaluator._first_lift_at == first_time
     fixture.grasp(2)
-    assert fixture.sample().scalar_reward() == pytest.approx(0.1 + expected + 0.2)
+    assert fixture.sample().scalar_reward() == pytest.approx(0.1 + expected + 0.1)
+    assert not fixture.sample().scalar_success()
 
 
 def test_native_wood_preserves_original_atlas_and_seeded_records():
@@ -445,17 +461,26 @@ def test_interrupted_clutter_regrasp_removes_return_and_early_second_pick_needs_
     fixture.grasp(1, "left")
     fixture.sample(1.1)
     assert fixture.evaluator._switch_at is not None
+    fixture.evaluator.begin_revised_action(fixture.data)
     assert fixture.sample().metrics["second_pick_credit"] == 0.0
     fixture.move(1, fixture.evaluator._origin[0])
     fixture.arm("left", [2, 0, 2])
-    assert fixture.sample(0.1).metrics["return_credit"] == 0.70
+    assert fixture.sample(0.1).metrics["return_credit"] == 0.20
     fixture.grasp(1)
     assert fixture.sample().metrics["return_credit"] == 0.0
     fixture.move(2, fixture.evaluator._origin[1])
     fixture.arm("right", [2, 0, 2])
     fixture.sample(0.1)
     fixture.grasp(2, "right")
-    assert fixture.sample().metrics["second_pick_credit"] == 0.20
+    assert fixture.sample().metrics["second_pick_credit"] == 0.0
+    fixture.move(1, fixture.evaluator._origin[0])
+    fixture.arm("left", [2, 0, 2])
+    assert fixture.sample(0.1).metrics["second_pick_credit"] == 0.0
+    fixture.move(2, fixture.evaluator._origin[1])
+    fixture.arm("right", [2, 0, 2])
+    fixture.sample(0.1)
+    fixture.grasp(2, "right")
+    assert fixture.sample().metrics["second_pick_credit"] == 0.10
 
 
 def test_interruption_updates_the_runtime_prompt_once_without_replacing_native_tasks():
