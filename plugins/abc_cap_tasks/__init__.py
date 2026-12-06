@@ -12,14 +12,13 @@ Actions / state are in dataset units (the recorded YAM episode, replay.npz): q +
 
     0.05  target lid pinched (both pads of one gripper on it)                                   latched
     0.05  target container held by the OTHER gripper                                            latched
-    0.60  * clip((max lid twist rel. container - 2 deg) / (variant's audited free angle - 2 deg), 0, 1)
-    0.20  lid unmounted: no lid-container contact for 0.1 s and lid >= 5 mm off its seat          latched
-    0.10  lid landed: after unmounting, the lid rests on the TABLE (table contact, no robot / container contact,
-          speed < 5 cm/s) for 0.2 s -> success, reward 1, terminate.  Tethered caps (strap-bound, cannot reach the
-          table): released (no robot contact) and still for 0.2 s.
+    0.50  genuine relative unscrewing while the cap is attached, normalized by its audited free angle
+    0.10  lid unmounted: no lid-container contact for 0.1 s and lid >= 5 mm off its seat          latched
+    0.20  opened bottle released upright, still and table-supported for 0.2 s                    latched
+    0.10  detached lid released safely and still for 0.2 s (table support; tethered caps excepted)
 
--0.5 a DIFFERENT container unmounted (terminate); 0 target container knocked over before unmounting, or the unmounted
-lid fell off the table (terminate).  Shaping before success is <= 0.9.
+Earned milestones persist. Wrong-container opening, lid drops and tipped bottles are diagnostic incidents,
+without penalties or termination. Success requires all milestones for every requested target.
 """
 from __future__ import annotations
 
@@ -33,13 +32,15 @@ import sys
 import tempfile
 import threading
 from collections import OrderedDict
+from pathlib import Path
 from typing import Any
 
 import mujoco
 import numpy as np
 
 import abc_hw
-from abc_sim.asset_source import AssetPack, cache_root
+from abc_sim.asset_source import AssetPack, _file_lock, cache_root
+from abc_sim.physics import apply_physics_profile, resolve_physics_profile
 from abc_sim.plugins import ExternalTask, register_task
 from abc_sim.task_eval.base import TaskEvalResult
 from abc_sim.task_specs import SimTaskSpec
@@ -52,7 +53,9 @@ DT_FREE = 0.1            # s without lid-container contact
 LIFT_FREE = 0.005        # m lid off its seat (container frame)
 DT_LAND = 0.2            # s the unmounted lid must rest (table, released, still) for success
 V_LAND = 0.05            # m/s lid speed counted as "still"
-W_PINCH, W_HOLD, W_TWIST, W_UNMOUNT, W_LAND = 0.05, 0.05, 0.60, 0.20, 0.10
+OMEGA_LAND = 0.25        # rad/s released lids and bottles must also stop rotating
+BOTTLE_UPRIGHT_Z = 0.97
+W_PINCH, W_HOLD, W_TWIST, W_UNMOUNT, W_BOTTLE, W_LAND = 0.05, 0.05, 0.50, 0.10, 0.20, 0.10
 DEFAULT_FREE_DEG = 228.0
 TWIST_DEADBAND_DEG = 2.0
 ORIG_JARS = ("magenta_paint_jar_a", "magenta_paint_jar_b", "orange_paint_jar", "red_paint_jar", "teal_paint_jar",
@@ -82,7 +85,8 @@ def _work_port() -> str:
     """A pod-local port: symlinks to the pack + an unpacked scene.mjb (the pack itself is never written)."""
     root = str(PACK.path())
     w = os.path.join(str(cache_root().parent), "cap_work", hashlib.sha1(root.encode()).hexdigest()[:12], "port")
-    with _LOCK:
+    os.makedirs(os.path.dirname(w), exist_ok=True)
+    with _LOCK, _file_lock(Path(w).with_suffix(".lock")):
         if not os.path.exists(os.path.join(w, "scene.mjb")):
             os.makedirs(w, exist_ok=True)
             for f in os.listdir(root):
@@ -117,6 +121,9 @@ def _jarvar(port: str):
 _CACHE: OrderedDict = OrderedDict()
 _BUILD_LOCK = threading.Lock()
 CACHE_N = int(os.environ.get("ABC_CAP_SCENE_CACHE", "4"))
+# The portable rebuild omits the source arena size. Reserve explicit contact workspace before camera composition
+# or reset evaluates constraints; preserve source models that already request more.
+CAP_ARENA_BYTES = 128 << 20
 
 
 def sample_layout(seed: int, catalog: dict, audit: dict, opts: dict) -> tuple[list, list]:
@@ -130,14 +137,16 @@ def sample_layout(seed: int, catalog: dict, audit: dict, opts: dict) -> tuple[li
     return swaps, adds
 
 
-def build(seed: int, opts: dict | None = None, variant=None) -> dict:
+def build(seed: int, opts: dict | None = None, variant=None, physics_profile=None) -> dict:
     """Scene for ``seed``: dict(model, qpos0, ctrl0, R, log, port).  Built in a temp dir that is removed afterwards.
 
-    The portable's robot is put on the standard abc_sim station hardware (cameras, arm mounts, joint ranges, arm
-    actuators) and the requested one-model YAM variant (``abc_hw.compose``) before jarvar adds objects and compiles."""
+    The portable retains its native linear fingers. Station / camera presets are composed before jarvar adds objects;
+    the actual linear hardware determines arm gains, including with the ``abc_crank`` camera preset."""
     opts = dict(opts or {})
+    physics_profile = resolve_physics_profile(physics_profile)
     vkey = None if variant is None else json.dumps(variant.metadata(), sort_keys=True)
-    key = (int(seed), json.dumps(opts, sort_keys=True), vkey)
+    pkey = None if physics_profile is None else json.dumps(physics_profile.to_dict(), sort_keys=True)
+    key = (int(seed), json.dumps(opts, sort_keys=True), vkey, pkey)
     if key in _CACHE:
         _CACHE.move_to_end(key)
         return _CACHE[key]
@@ -152,7 +161,9 @@ def build(seed: int, opts: dict | None = None, variant=None) -> dict:
     specs = []
 
     def std_rebuild(m0, *a, **k):
-        sp = abc_hw.compose(rebuild(m0, *a, **k), variant)
+        sp = rebuild(m0, *a, **k)
+        sp.memory = max(CAP_ARENA_BYTES, int(m0.narena))
+        sp = abc_hw.compose(sp, variant, physical_gripper="linear")
         specs.append(sp)            # the final scene's spec (jarvar adds objects to it, then compiles)
         return sp
 
@@ -168,12 +179,14 @@ def build(seed: int, opts: dict | None = None, variant=None) -> dict:
                 if "no free table spot" not in str(e) or not adds:
                     raise
                 adds = adds[:-1]
+        apply_physics_profile(m, physics_profile)
         R = dict(np.load(os.path.join(tmp, "replay.npz")))
     finally:
         JV.rebuild = rebuild
         _BUILD_LOCK.release()
         shutil.rmtree(tmp, ignore_errors=True)
-    out = dict(model=m, R=R, log=log, audit=audit, catalog=cat, swaps=swaps, adds=adds, spec=specs[-1] if specs else None)
+    out = dict(model=m, R=R, log=log, audit=audit, catalog=cat, swaps=swaps, adds=adds,
+               spec=specs[-1] if specs else None, physics_profile=physics_profile)
     _CACHE[key] = out
     while len(_CACHE) > max(1, CACHE_N):
         _CACHE.popitem(last=False)
@@ -263,6 +276,7 @@ def without_fixture(sc: dict, root: str = FIXTURE) -> dict:
         if len(k.qvel) == m.nv:
             k.qvel = np.asarray(k.qvel)[~dropv]
     m2 = spec.compile()
+    apply_physics_profile(m2, sc["physics_profile"])
     if m2.nq != int((~drop).sum()) or m2.nu != m.nu:
         raise RuntimeError(f"open_cap: fixture removal changed more than the group ({m.nq}->{m2.nq}, nu {m.nu}->{m2.nu})")
     R2 = dict(R)
@@ -402,15 +416,14 @@ def phrase(items: list[dict], k: int) -> str:
 
 # ======================================================================================================== evaluator
 class CapEvaluator:
-    """Per-physics-step lid tracker for every container; reward / success / failures for the k named targets.
-
-    Each target scores the single-target shaping (or 1 once its lid has landed); the reward is their mean, success =
-    every target landed.  Opening a non-target is a robot failure (-0.5); a target knocked over / lid off table is 0."""
+    """Track attached unscrewing and retained opening/release milestones, averaged across named targets."""
 
     def __init__(self, m: mujoco.MjModel, cs: list[dict], targets, table_z: float):
         targets = [int(t) for t in np.atleast_1d(targets)]
         if not targets or len(set(targets)) != len(targets):
             raise ValueError(f"open_cap: targets must be distinct, got {targets}")
+        if any(not np.isfinite(c["free_deg"]) or c["free_deg"] <= TWIST_DEADBAND_DEG for c in cs):
+            raise ValueError("open_cap: audited free angles must exceed the twist deadband")
         self.cs, self.targets, self.table_z = cs, targets, float(table_z)
         self.target = targets[0]                 # back-compat (k = 1 callers)
         names = [m.body(b).name for b in range(m.nbody)]
@@ -433,6 +446,7 @@ class CapEvaluator:
         self.twist = np.zeros(n)
         self.max_twist = np.zeros(n)
         self.prev = np.zeros(n)
+        self.engaged = np.zeros(n, bool)
         self.nfree = np.zeros(n, int)
         self.free = np.zeros(n, bool)
         self.seat = [None] * n
@@ -441,8 +455,11 @@ class CapEvaluator:
         self.touch = np.zeros(k, bool)
         self.pinch = np.zeros(k, bool)
         self.hold = np.zeros(k, bool)
+        self.held_once = np.zeros(k, bool)
         self.nland_t = np.zeros(k, int)
         self.landed_t = np.zeros(k, bool)
+        self.nbottle_t = np.zeros(k, int)
+        self.bottle_released_t = np.zeros(k, bool)
         self.failures: list[dict] = []
         self.ever_success = False
         self.dt = None
@@ -497,10 +514,17 @@ class CapEvaluator:
             th, p, cz = self._rel(d, c)
             dth = (th - self.prev[i] + np.pi) % (2 * np.pi) - np.pi
             self.prev[i] = th
-            if cz > 0.85:                       # lid roughly coaxial: count the twist about the container axis
+            touching = any((c["lid_bid"], g) in pairs for g in c["group"])
+            engaged = (not self.free[i] and (c["lid_bid"], c["bid"]) in pairs and cz > 0.85
+                       and float(np.linalg.norm((p - self.seat[i])[:2])) < LIFT_FREE)
+            if engaged and self.engaged[i]:
                 self.twist[i] += dth
                 self.max_twist[i] = max(self.max_twist[i], self.twist[i])
-            touching = any((c["lid_bid"], g) in pairs for g in c["group"])
+            else:
+                # Every continuous engagement starts its own net-angle baseline. Off-bottle tightening
+                # cannot reset the physical angle while preserving an accumulating reward counter.
+                self.twist[i] = 0.0
+            self.engaged[i] = engaged
             off = float(np.linalg.norm(p - self.seat[i])) >= LIFT_FREE
             self.nfree[i] = 0 if (touching or not off) else self.nfree[i] + 1
             if self.nfree[i] * self.dt >= DT_FREE and not self.free[i]:
@@ -517,13 +541,14 @@ class CapEvaluator:
             pinch = [arm for arm, pd in self.pads.items() if pd <= lid_hits]
             hold = [arm for arm, pd in self.pads.items() if pd <= jar_hits]
             self.pinch[j] |= bool(pinch)
-            self.hold[j] |= bool(hold) and (not pinch or bool(set(hold) - set(pinch)))
+            self.hold[j] |= bool(pinch) and bool(set(hold) - set(pinch))
+            self.held_once[j] |= bool(hold)
             if self.free[t] and not self.landed_t[j]:
                 lid = tgt["lid_bid"]
                 v = np.zeros(6)
                 mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_BODY, lid, v, 0)
-                still = float(np.linalg.norm(v[3:])) < V_LAND
-                released = not any(self.robot[b] for b in lid_hits)
+                still = float(np.linalg.norm(v[3:])) < V_LAND and float(np.linalg.norm(v[:3])) < OMEGA_LAND
+                released = self.touch[j] and not any(self.robot[b] for b in lid_hits)
                 off_jar = not any(g in lid_hits for g in tgt["group"])
                 on_table = tgt["family"] == "tethered" or any(
                     (b1[q] == lid and g2[q] in self.table_geoms) or (b2[q] == lid and g1[q] in self.table_geoms)
@@ -531,13 +556,44 @@ class CapEvaluator:
                 self.nland_t[j] = self.nland_t[j] + 1 if (still and released and off_jar and on_table) else 0
                 if self.nland_t[j] * self.dt >= DT_LAND:
                     self.landed_t[j] = True
-                    self.ever_success = bool(self.landed_t.all())
                 elif (tgt["family"] != "tethered" and self.table_top is not None
                       and d.xipos[lid][2] < self.table_top - 0.05):
                     self._fail("lid_off_table")
             Rj = d.xmat[tgt["bid"]].reshape(3, 3)
+            if self.free[t] and self.held_once[j] and not self.bottle_released_t[j]:
+                v = np.zeros(6)
+                mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_BODY, tgt["bid"], v, 0)
+                still = float(np.linalg.norm(v[3:])) < V_LAND and float(np.linalg.norm(v[:3])) < OMEGA_LAND
+                released = not any(self.robot[b] for a, b in pairs if a in tgt["group"])
+                upright = Rj[2, 2] >= BOTTLE_UPRIGHT_Z
+                supported = self._bottle_supported(m, d, tgt, b1, b2, g1, g2)
+                self.nbottle_t[j] = self.nbottle_t[j] + 1 if still and released and upright and supported else 0
+                if self.nbottle_t[j] * self.dt >= DT_LAND:
+                    self.bottle_released_t[j] = True
             if not self.free[t] and (Rj[2, 2] < 0.5 or d.xpos[tgt["bid"]][2] < self.table_z - 0.05):
                 self._fail("target_knocked_over")
+        self.ever_success |= all(
+            self.pinch[j] and self.hold[j] and self.progress_of(j) >= 1.0
+            and self.free[t] and self.landed_t[j] and self.bottle_released_t[j]
+            for j, t in enumerate(self.targets))
+
+    def _bottle_supported(self, m, d, container, b1, b2, g1, g2):
+        load = 0.0
+        force = np.zeros(6)
+        for q in range(d.ncon):
+            sign = (-1 if b1[q] in container["group"] and g2[q] in self.table_geoms else
+                    1 if b2[q] in container["group"] and g1[q] in self.table_geoms else 0)
+            if not sign:
+                continue
+            contact = d.contact[q]
+            normal_up = sign * contact.frame[2]
+            if normal_up >= 0.9 and abs(contact.pos[2] - self.table_top) <= 0.01:
+                mujoco.mj_contactForce(m, d, q, force)
+                load += force[0] * normal_up
+        weight = float(sum(m.body_mass[b] for b in container["group"]) * -m.opt.gravity[2])
+        if weight <= 0:
+            raise ValueError("open_cap bottle release requires positive weight under downward gravity")
+        return load >= 0.8 * weight
 
     def _fail(self, why: str, robot: bool = False):
         if not any(f["why"] == why for f in self.failures):
@@ -545,11 +601,11 @@ class CapEvaluator:
 
     @property
     def terminated(self) -> bool:
-        return bool(self.ever_success or self.failures)
+        return bool(self.ever_success)
 
     @property
     def robot_failed(self) -> bool:
-        return any(f["robot"] for f in self.failures)
+        return False
 
     def progress_of(self, j: int) -> float:
         t = self.targets[j]
@@ -559,33 +615,35 @@ class CapEvaluator:
     def progress(self) -> float:
         return float(np.mean([self.progress_of(j) for j in range(len(self.targets))]))
 
+    def target_components(self, j: int) -> dict[str, float]:
+        return dict(pinch=float(W_PINCH * self.pinch[j]), hold=float(W_HOLD * self.hold[j]),
+                    twist=float(W_TWIST * self.progress_of(j)),
+                    detach=float(W_UNMOUNT * bool(self.free[self.targets[j]])),
+                    bottle_release=float(W_BOTTLE * self.bottle_released_t[j]),
+                    lid_release=float(W_LAND * self.landed_t[j]))
+
     def target_score(self, j: int) -> float:
-        if self.landed_t[j]:
-            return 1.0
-        return float(W_PINCH * self.pinch[j] + W_HOLD * self.hold[j] + W_TWIST * self.progress_of(j)
-                     + W_UNMOUNT * bool(self.free[self.targets[j]]))
+        return sum(self.target_components(j).values())
 
     def evaluate(self) -> TaskEvalResult:
-        if self.ever_success:
-            r = 1.0
-        elif self.robot_failed:
-            r = -0.5
-        elif self.failures:
-            r = 0.0
-        else:
-            r = float(np.mean([self.target_score(j) for j in range(len(self.targets))]))
+        r = float(np.mean([self.target_score(j) for j in range(len(self.targets))]))
+        components = [self.target_components(j) for j in range(len(self.targets))]
         per = [dict(target=self.cs[t]["body"][4:], target_variant=self.cs[t]["variant"],
                     twist_deg=float(np.rad2deg(self.twist[t])), max_twist_deg=float(np.rad2deg(self.max_twist[t])),
                     free_angle_deg=self.cs[t]["free_deg"], progress=self.progress_of(j), touched_lid=bool(self.touch[j]),
                     pinched_lid=bool(self.pinch[j]), held_container=bool(self.hold[j]), lid_free=bool(self.free[t]),
-                    lid_landed=bool(self.landed_t[j]), score=self.target_score(j))
+                    lid_landed=bool(self.landed_t[j]), bottle_released=bool(self.bottle_released_t[j]),
+                    cap_engaged=bool(self.engaged[t]), score=self.target_score(j))
                for j, t in enumerate(self.targets)]
         met = dict(per[0])     # k = 1: identical keys to the single-target task
         met.update(k=len(self.targets), targets=[p["target"] for p in per], per_target=per,
                    target="+".join(p["target"] for p in per), progress=self.progress(),
                    n_landed=int(self.landed_t.sum()), lid_landed=self.landed, lid_unmounted=bool(per[0]["lid_free"]),
+                   n_bottle_released=int(self.bottle_released_t.sum()),
+                   bottle_released=bool(self.bottle_released_t.all()),
                    opened=[c["body"][4:] for c, f in zip(self.cs, self.free) if f],
-                   failures=[f["why"] for f in self.failures], robot_touch_failure=self.robot_failed)
+                   failures=[], incidents=[f["why"] for f in self.failures], robot_touch_failure=False,
+                   reward_components={key: float(np.mean([row[key] for row in components])) for key in components[0]})
         if len(per) > 1:
             met.update(max_twist_deg=max(p["max_twist_deg"] for p in per),
                        lid_free=all(p["lid_free"] for p in per), lid_unmounted=all(p["lid_free"] for p in per))
@@ -597,15 +655,24 @@ class CapEvaluator:
 class CapAbcEnv:
     """abc_sim env surface (abc_sim.plugins.SimEnvSurface) for open_cap.  step() = ONE physics step."""
 
+    # This portable retains its physical linear fingers for every station / camera preset.
+    physical_gripper = "linear"
     # policy key -> model camera: the standard abc_sim station cameras (or a one-model YAM variant's), see abc_hw
     POLICY_CAMERAS = dict(abc_hw.POLICY_CAMERAS)
     CAMERAS = tuple(POLICY_CAMERAS.values())
 
+    @property
+    def task_runtime(self):
+        return None
+
     def __init__(self, spec: SimTaskSpec | None = None, *, seed: int = 0, prompt: str | None = None,
                  max_seconds: float = 60.0, reward_mode: str = "native", terminate_on_success: bool = True,
-                 terminate_on_failure: bool = True, task_kwargs: dict | None = None, **_ignored: Any):
+                 terminate_on_failure: bool = True, task_kwargs: dict | None = None,
+                 physics_profile=None, **_ignored: Any):
         self.spec, self.fixed_prompt = spec, prompt
         self.max_seconds, self.reward_mode = float(max_seconds), reward_mode
+        if not np.isfinite(self.max_seconds) or self.max_seconds <= 0:
+            raise ValueError("max_seconds must be finite and positive")
         self.term_success, self.term_failure = bool(terminate_on_success), bool(terminate_on_failure)
         self.opts = dict(task_kwargs or {})
         self.prompt: str | None = None
@@ -614,16 +681,23 @@ class CapAbcEnv:
         # one-model hardware randomization: variant_cfg / environment_factory=partial(..., variant_cfg=) / hardware_variant
         self._hw_kwargs = abc_hw.hw_kwargs(_ignored)
         self.variant = None
+        self.physics_profile = resolve_physics_profile(physics_profile)
         self._build(int(seed))
+
+    def physics_profile_metadata(self) -> dict | None:
+        """Return the physics profile applied before this scene's native simulation."""
+        return None if self.physics_profile is None else self.physics_profile.to_dict()
+
+    def hardware_metadata(self) -> dict:
+        """Return the physical linear gripper independently of the camera preset."""
+        from abc_sim.plugins import robot_hardware_metadata
+
+        return robot_hardware_metadata(self.model, self.physical_gripper)
 
     def _build(self, seed: int) -> None:
         self.variant = abc_hw.resolve_variant(self._hw_kwargs, self.opts, seed)
-        grip = abc_hw.gripper_kind(self._hw_kwargs, self.variant)
-        if grip is not None and not getattr(self, "_grip_warned", False):
-            self._grip_warned = True
-            logger.warning("open_cap: gripper %r requested by the hardware variant; the portable keeps its own "
-                           "(real-calibrated) fingers -- cameras / station hardware follow the variant", grip)
-        sc = build(seed, {k: v for k, v in self.opts.items() if k in ("p_swap", "max_adds", "stickers")}, self.variant)
+        sc = build(seed, {k: v for k, v in self.opts.items() if k in ("p_swap", "max_adds", "stickers")},
+                   self.variant, self.physics_profile)
         fx = self.opts.get("fixture", FIXTURE)
         p_fx = float(self.opts.get("p_fixture", P_FIXTURE))
         self.fixture_present = bool(fx) and np.random.default_rng([seed, 5521]).random() < p_fx
@@ -646,13 +720,10 @@ class CapAbcEnv:
                 raise RuntimeError(f"policy cameras {missing} missing from the compiled scene")
         m, d, R = self.model, self.data, sc["R"]
         _hide_legacy_wrist_visuals(m)
-        # gripper: ONE setup for every task -- the fleet-identified servo + transport delay (abc_hw.GRIP_*), the same
-        # as the tongs tasks.  (The portable's per-episode 14841 / 74 / 30 N servo was dropped 2026-11-29: replaying the
-        # recorded 019cd8ca episode gives the same arm / gripper / lid outcome with either, and the fleet fit matches
-        # the real jaw better: 0.50 vs 0.58 mm width RMSE over 464 free-air tracks.)
+        # The portable's linear fingers use the fleet-identified servo and transport delay.
         gids = self.act_ids[self.grip_idx]
         if "grip_servo" in self.opts:
-            raise ValueError("open_cap: task_kwargs grip_servo was removed; all tasks share abc_hw.GRIP_* "
+            raise ValueError("open_cap: task_kwargs grip_servo was removed; linear fingers use abc_hw.GRIP_* "
                              "(grip_kp / grip_kv / grip_force / grip_delay_s still override it)")
         abc_hw.set_gripper_servo(m, float(self.opts.get("grip_kp", abc_hw.GRIP_KP)),
                                  float(self.opts.get("grip_kv", abc_hw.GRIP_KV)),
@@ -753,12 +824,12 @@ class CapAbcEnv:
             mujoco.mj_step(m, d)
             ev.after_physics_step(m, d)
             self.cur_step += 1
-            if self._done():
+            if self._done() or float(d.time - self.t0) >= self.max_seconds:
                 break
 
     def _done(self) -> bool:
         ev = self.evaluator
-        return bool((ev.ever_success and self.term_success) or (ev.failures and self.term_failure))
+        return bool(ev.ever_success and self.term_success)
 
     def step(self, action, render_obs: bool = True):
         self.apply_action(action, 1)
@@ -768,25 +839,26 @@ class CapAbcEnv:
         return self._obs(), float(info["task_reward"]), terminated, truncated, info
 
     def _map_reward(self, r: float) -> float:
-        return (r + 0.5) / 1.5 if self.reward_mode == "shaped01" else r
+        return r
 
     def evaluate_task(self) -> TaskEvalResult:
         r = self.evaluator.evaluate()
         return TaskEvalResult(reward=np.asarray([self._map_reward(float(r.reward[0]))], np.float32),
-                              success=r.success, metrics=dict(r.metrics))
+                              success=r.success, metrics=dict(r.metrics, task_terminated=self._done()))
 
     def _info(self) -> dict:
         res = self.evaluator.evaluate()
         met = dict(res.metrics)
         r = self._map_reward(float(res.reward[0]))
         t = float(self.data.time - self.t0)
-        failed = bool(self.evaluator.failures)
-        met.update(ever_failed=failed, fail_reason=";".join(f["why"] for f in self.evaluator.failures) or None,
-                   reward=r, prompt=self.prompt,
+        failed = False
+        met.update(ever_failed=failed, fail_reason=None, task_terminated=self._done(), reward=r, prompt=self.prompt,
                    scene=dict(seed=self.seed, swaps=self.scene["swaps"], adds=[a for a, _ in self.scene["adds"]],
                              fixture=self.fixture_info if self.fixture_present else None))
         return dict(task_reward=r, task_success=bool(res.success[0]), task_failed=failed, task_eval=met,
                     episode_step=self.cur_step, sim_time=t, time_limit_reached=t >= self.max_seconds,
+                    physical_gripper=self.physical_gripper,
+                    station_camera_variant=None if self.variant is None else self.variant.name,
                     robot_touch_failure=bool(met["robot_touch_failure"]))
 
     def _obs(self) -> dict:
@@ -820,12 +892,14 @@ class CapAbcEnv:
 
 # ======================================================================================================== registration
 def _make(*, task=None, prompt=None, seed=0, max_episode_steps=None, terminate_on_success=True,
-          terminate_on_failure=True, reward_mode="native", task_kwargs=None, max_seconds=None, **_ignored):
+          terminate_on_failure=True, reward_mode="native", task_kwargs=None, max_seconds=None,
+          physics_profile=None, **_ignored):
     if max_seconds is None:   # max_episode_steps counts physics steps (2 ms) when given
         max_seconds = 60.0 if not max_episode_steps else float(max_episode_steps) * 0.002
     return CapAbcEnv(task if isinstance(task, SimTaskSpec) else None, seed=int(seed or 0), prompt=prompt,
                      max_seconds=max_seconds, reward_mode=reward_mode, terminate_on_success=terminate_on_success,
-                     terminate_on_failure=terminate_on_failure, task_kwargs=task_kwargs, **abc_hw.hw_kwargs(_ignored))
+                     terminate_on_failure=terminate_on_failure, task_kwargs=task_kwargs,
+                     physics_profile=physics_profile, **abc_hw.hw_kwargs(_ignored))
 
 
 def register(replace: bool = True) -> None:
@@ -834,7 +908,7 @@ def register(replace: bool = True) -> None:
                        description="open a screw-cap paint jar / bottle / tethered-cap bottle (mujoco 4, per-seed "
                                    "scene from 70 audited variants; the env prompt names the target)")
     register_task(ExternalTask(env_task=TASK, specs=(spec,), env_factory=_make, assets=(PACK,),
-                               description=spec.description), replace=replace)
+                               description=spec.description, provides_task_evaluation=True), replace=replace)
 
 
 __all__ = ["PACK", "TASK", "CapAbcEnv", "CapEvaluator", "build", "containers", "noun", "phrase", "register"]

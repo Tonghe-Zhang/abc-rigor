@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from copy import deepcopy
+from itertools import product
 from typing import Any
 
 import mujoco
@@ -34,10 +35,8 @@ def _quat_to_rotmat_batch(quat_batch: np.ndarray) -> np.ndarray:
     ).astype(np.float32)
 
 
-_TOOL_HANDLES = ("brush_handle_grip", "dustpan_handle_grip")
-_TOOL_CREDIT = 0.1  # per tool, once, for a pinch on its handle
-_DUSTPAN_CREDIT = 0.3  # per brushed scrap resting on the dustpan, divided by the active count
-_BIN_CREDIT = 0.8  # per brushed scrap in the bin, divided by the active count
+_DUSTPAN_CREDIT = 0.5
+_BIN_CREDIT = 0.5
 _NO_ACTOR, _BRUSH, _GRIPPER = 0, 1, 2
 
 
@@ -54,32 +53,20 @@ def _named_geom_ids(model: mujoco.MjModel, geom_name: str) -> set[int]:
 
 
 class SweepAwayEvaluator:
-    """Score sweep success from active paper scraps ending inside the bin.
+    """Retain one pan and one bin milestone per active scrap, each worth 0.5/N.
 
-    Reset metadata defines the active set; without it, a scrap is active once seen in front of
-    the robot (x >= 0, as the randomizer counts them) above ``active_z_min``. Unused scraps are
-    parked behind the robot (x < 0) at table height, so height alone would count them.
-
-    The scraps must be swept, not carried: by default (``fail_on_gripper_carry``)
-    an active scrap that touches a gripper while it touches none of its supports
-    (the table, the dustpan, the bin) is carried, and the episode fails for good
-    (no success, reward 0, ``ever_failed``). Brushing past a scrap that rests on
-    a support does not count. Native physics hooks observe contacts after every
-    solved tick; ``evaluate_model_data`` reads the cached result without
-    advancing the history.
-
-    By default (``staged_reward``) the reward follows the sweep: 0.1 per tool
-    once a gripper pinches its handle (both fingers on the handle grip), 0.3/N
-    per scrap the brush swept onto the dustpan while it rests there, and 0.8/N
-    per such scrap in the bin, so tools plus every scrap in the bin is 1.0. A
-    scrap counts as brushed when the last thing that pushed it onto the dustpan
-    was the brush, directly or through another scrap the brush pushed; a
-    gripper touching it afterwards cancels that until the brush sweeps it on
-    again. Scraps that reach the bin any other way earn nothing and block
-    success. Qpos-only scoring requires both ``staged_reward=False`` and
-    ``fail_on_gripper_carry=False``, explicitly selecting geometric bin scoring.
-    MJWarp replay does not support this native observer.
+    Pan capture requires a sustained brush arrival on the usable pan floor.
+    Bin transfer requires retained tool-transport provenance and a settled,
+    supported interior deposit. Hand manipulation invalidates current transport
+    provenance; it never erases earned milestones. A direct robot-supported pickup
+    followed by a bin deposit ends the episode at its previously earned reward.
+    Qpos-only geometric scoring is available explicitly with ``staged_reward=False``.
     """
+
+    pan_settling_seconds = 0.1
+    bin_settling_seconds = 0.3
+    minimum_weight_fraction = 0.5
+    max_penetration_m = 0.002
 
     evaluation_interval_steps = 1
 
@@ -92,7 +79,6 @@ class SweepAwayEvaluator:
         active_z_min: float = -0.25,
         bin_radial_margin_m: float = 0.005,
         bin_height_margin_m: float = 0.005,
-        fail_on_gripper_carry: bool = True,
         staged_reward: bool = True,
     ) -> None:
         self.model = model
@@ -101,7 +87,6 @@ class SweepAwayEvaluator:
         self.active_z_min = float(active_z_min)
         self.bin_radial_margin_m = float(bin_radial_margin_m)
         self.bin_height_margin_m = float(bin_height_margin_m)
-        self.fail_on_gripper_carry = bool(fail_on_gripper_carry)
         self.staged_reward = bool(staged_reward)
 
         self.trash_names, self._trash_qpos_addrs = self._resolve_trash_qpos_addrs(model)
@@ -115,37 +100,54 @@ class SweepAwayEvaluator:
         self._carried = np.zeros((1, len(self.trash_names)), dtype=bool)
         self._trash_geom_ids = [_body_geom_ids(model, name) for name in self.trash_names]
         self._gripper_geom_ids = gripper_geom_ids(model)
+        self._robot_geom_ids = self._gripper_geom_ids.copy()
+        for arm in ("left_arm", "right_arm"):
+            self._robot_geom_ids |= _body_geom_ids(model, arm)
         self._support_geom_ids = (
-            _body_geom_ids(model, "bin_container") | _body_geom_ids(model, "dustpan") | _named_geom_ids(model, "table_plane")
+            _body_geom_ids(model, "bin_container")
+            | _body_geom_ids(model, "dustpan")
+            | _named_geom_ids(model, "table_plane")
         )
         self._brush_geom_ids = _body_geom_ids(model, "brush")
-        self._pan_geom_ids = _body_geom_ids(model, "dustpan") - _named_geom_ids(model, "dustpan_handle_grip")
-        self._handle_geom_ids = [_named_geom_ids(model, name) for name in _TOOL_HANDLES]
-        self._trash_owner = {geom: index for index, geoms in enumerate(self._trash_geom_ids) for geom in geoms}
-        # Contact keys: 0..n-1 are scraps, n.. are tool handles.
-        self._contact_owner = {
-            **self._trash_owner,
-            **{geom: len(self.trash_names) + index for index, geoms in enumerate(self._handle_geom_ids) for geom in geoms},
+        self._brush_head_geom_ids = _named_geom_ids(model, "brush_head") | {
+            geom
+            for geom in self._brush_geom_ids
+            if model.geom_type[geom] == mujoco.mjtGeom.mjGEOM_MESH
+            and model.mesh(int(model.geom_dataid[geom])).name.partition("__scaled__")[0] == "brush_col0"
         }
-        # One (left finger, right finger) pair per arm; a pinch needs both of one pair.
-        self._finger_pairs = [
-            (_body_geom_ids(model, f"{arm}_link_left_finger"), _body_geom_ids(model, f"{arm}_link_right_finger"))
-            for arm in ("left", "right")
-        ]
+        self._pan_geom_ids = _body_geom_ids(model, "dustpan") - _named_geom_ids(model, "dustpan_handle_grip")
+        self._trash_owner = {geom: index for index, geoms in enumerate(self._trash_geom_ids) for geom in geoms}
+        self._trash_bodies = np.array([model.body(name).id for name in self.trash_names])
+        self._pan_body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "dustpan")
+        self._bin_body = model.body("bin_container").id
+        self._bin_geoms = _body_geom_ids(model, "bin_container")
+        self._up = -np.asarray(model.opt.gravity) / np.linalg.norm(model.opt.gravity)
+        self._weights = model.body_subtreemass[self._trash_bodies] * np.linalg.norm(model.opt.gravity)
+        if not np.isfinite(self._weights).all() or np.any(self._weights <= 0):
+            raise ValueError("Sweep requires gravity and positive scrap weights.")
         self._reset_sweep_state()
 
     def _reset_sweep_state(self) -> None:
         shape = (self._nworld, len(self.trash_names))
         self._last_actor = np.full(shape, _NO_ACTOR, dtype=np.int8)
         self._on_pan = np.zeros(shape, dtype=bool)
+        self._pan_occupied = np.zeros(shape, dtype=bool)
         self._brushed = np.zeros(shape, dtype=bool)
-        self._tools_grasped = np.zeros((self._nworld, len(_TOOL_HANDLES)), dtype=bool)
+        self._pan_earned = np.zeros(shape, dtype=bool)
+        self._bin_earned = np.zeros(shape, dtype=bool)
+        self._arrival_valid = np.zeros(shape, dtype=bool)
+        self._pan_dwell = np.zeros(shape)
+        self._bin_dwell = np.zeros(shape)
+        self._settled_in_bin = np.zeros(shape, dtype=bool)
+        self._robot_transport = np.zeros(shape, dtype=bool)
+        self._direct_robot_bin = np.zeros(shape, dtype=bool)
+        self._task_terminated = False
         self._data = None
         self._previous_time = None
         self._result = None
 
     def reset(self, *, nworld: int = 1) -> None:
-        if nworld != 1 and (self.staged_reward or self.fail_on_gripper_carry):
+        if nworld != 1 and self.staged_reward:
             raise NotImplementedError("Sweep contact history requires single-world native physics.")
         self._nworld = int(nworld)
         self._active_trash_mask = np.zeros((self._nworld, len(self.trash_names)), dtype=bool)
@@ -163,15 +165,14 @@ class SweepAwayEvaluator:
             raise ValueError("Reset the sweep evaluator for one world before binding native physics.")
         self._data = data
         self._previous_time = float(data.time)
-        self._observe_model_data(data)
+        self._measure_geometry(data)
+        self._observe_model_data(data, elapsed=0.0)
 
     def after_physics_step(self, model: mujoco.MjModel, data: mujoco.MjData) -> None:
         """Record one solved native tick and cache its score."""
         if model is not self.model or data is not self._data:
             raise RuntimeError("Reset sweep contact tracking before observing native physics.")
-        if not np.isclose(
-            float(data.time) - self._previous_time, model.opt.timestep, rtol=1e-7, atol=1e-12
-        ):
+        if not np.isclose(float(data.time) - self._previous_time, model.opt.timestep, rtol=1e-7, atol=1e-12):
             raise ValueError("Sweep contact history must observe every native physics step exactly once.")
         self._previous_time = float(data.time)
         self._observe_model_data(data)
@@ -182,36 +183,229 @@ class SweepAwayEvaluator:
             raise RuntimeError("Reset sweep contact tracking before reading its score.")
         return deepcopy(self._result)
 
-    def _observe_model_data(self, data: mujoco.MjData) -> None:
-        num_trash = len(self.trash_names)
-        touching: list[set[int]] = [set() for _ in range(num_trash + len(_TOOL_HANDLES))]
-        owner = self._contact_owner
-        for contact in data.contact[: data.ncon]:
-            for mine, other in ((int(contact.geom1), int(contact.geom2)), (int(contact.geom2), int(contact.geom1))):
-                if mine in owner:
-                    touching[owner[mine]].add(other)
-        scraps = touching[:num_trash]
-        carried = np.array(
-            [bool(t & self._gripper_geom_ids) and not (t & self._support_geom_ids) for t in scraps], dtype=bool
+    def _body_vertices(self, data: mujoco.MjData, body: int) -> dict[int, np.ndarray]:
+        result = {}
+        for geom in subtree_geom_ids(self.model, body):
+            if not (self.model.geom_contype[geom] or self.model.geom_conaffinity[geom]):
+                continue
+            kind = self.model.geom_type[geom]
+            size = self.model.geom_size[geom]
+            if kind == mujoco.mjtGeom.mjGEOM_MESH:
+                mesh = int(self.model.geom_dataid[geom])
+                start, count = int(self.model.mesh_vertadr[mesh]), int(self.model.mesh_vertnum[mesh])
+                vertices = self.model.mesh_vert[start : start + count]
+            elif kind == mujoco.mjtGeom.mjGEOM_BOX:
+                vertices = np.array(list(product((-1, 1), repeat=3))) * size
+            elif kind == mujoco.mjtGeom.mjGEOM_SPHERE:
+                vertices = np.array(list(product((-1, 1), repeat=3))) * size[0]
+            else:
+                raise ValueError("Sweep collision geometry requires meshes, boxes, or spheres.")
+            world = vertices @ data.geom_xmat[geom].reshape(3, 3).T + data.geom_xpos[geom]
+            result[geom] = (world - data.xpos[body]) @ data.xmat[body].reshape(3, 3)
+        return result
+
+    def _measure_geometry(self, data: mujoco.MjData) -> None:
+        self._scrap_vertices = [
+            np.concatenate(list(self._body_vertices(data, int(body)).values())) for body in self._trash_bodies
+        ]
+        self._pan_floor = set()
+        if self._pan_body < 0:
+            return
+        geoms = self._body_vertices(data, self._pan_body)
+        # These convex pieces make up the authored floor and its rear ramp.
+        floor_meshes = {f"dustpan_col{i}" for i in (5, 6, 7, 14, 15)}
+        for geom in geoms:
+            mesh = int(self.model.geom_dataid[geom])
+            if (
+                self.model.geom_type[geom] == mujoco.mjtGeom.mjGEOM_MESH
+                and self.model.mesh(mesh).name.partition("__scaled__")[0] in floor_meshes
+            ):
+                self._pan_floor.add(geom)
+        if self._pan_floor:
+            self._pan_up_axis = 1
+        else:
+            # Primitive native fixtures declare the usable floor explicitly.
+            self._pan_floor = _named_geom_ids(self.model, "pan")
+            self._pan_up_axis = 2
+        if not self._pan_floor:
+            raise ValueError("Sweep dustpan has no recognized usable floor geometry.")
+        vertices = np.concatenate([geoms[geom] for geom in self._pan_floor])
+        self._pan_lower, self._pan_upper = vertices.min(axis=0), vertices.max(axis=0)
+        self._pan_plane_axes = [axis for axis in range(3) if axis != self._pan_up_axis]
+
+    def _placement(self, data: mujoco.MjData) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        count = len(self.trash_names)
+        pan_inside = np.zeros(count, dtype=bool)
+        pan_stable = np.zeros(count, dtype=bool)
+        bin_inside = np.zeros(count, dtype=bool)
+        bin_stable = np.zeros(count, dtype=bool)
+        velocity, container_velocity = np.empty(6), np.empty(6)
+        bin_rotation = data.xmat[self._bin_body].reshape(3, 3)
+        for index, body in enumerate(self._trash_bodies):
+            rotation = data.xmat[body].reshape(3, 3)
+            world = self._scrap_vertices[index] @ rotation.T + data.xpos[body]
+            local = (world - data.xpos[self._bin_body]) @ bin_rotation
+            bin_inside[index] = (
+                np.linalg.norm(local[:, [0, 2]], axis=1).max() <= self._bin_radius + self.bin_radial_margin_m
+                and local[:, 1].min() >= self._bin_bottom_y - self.bin_height_margin_m
+                and local[:, 1].max() <= self._bin_top_y - self.bin_height_margin_m
+                and bin_rotation[:, 1] @ self._up >= 0.8
+            )
+            mujoco.mj_objectVelocity(self.model, data, mujoco.mjtObj.mjOBJ_BODY, int(body), velocity, 0)
+            for container, stable, linear_limit, angular_limit in (
+                (self._bin_body, bin_stable, 0.02, 0.3),
+                (self._pan_body, pan_stable, 0.05, 0.5),
+            ):
+                if container < 0:
+                    continue
+                mujoco.mj_objectVelocity(self.model, data, mujoco.mjtObj.mjOBJ_BODY, container, container_velocity, 0)
+                relative_linear = (
+                    velocity[3:]
+                    - container_velocity[3:]
+                    - np.cross(container_velocity[:3], data.xpos[body] - data.xpos[container])
+                )
+                stable[index] = (
+                    np.linalg.norm(relative_linear) <= linear_limit
+                    and np.linalg.norm(velocity[:3] - container_velocity[:3]) <= angular_limit
+                )
+            if self._pan_body >= 0:
+                local_center = (data.xipos[body] - data.xpos[self._pan_body]) @ data.xmat[self._pan_body].reshape(3, 3)
+                axes = self._pan_plane_axes
+                pan_inside[index] = (
+                    np.all(local_center[axes] >= self._pan_lower[axes])
+                    and np.all(local_center[axes] <= self._pan_upper[axes])
+                    and local_center[self._pan_up_axis] >= self._pan_lower[self._pan_up_axis]
+                )
+        return pan_inside, pan_stable, bin_inside, bin_stable
+
+    def _observe_model_data(self, data: mujoco.MjData, elapsed: float | None = None) -> None:
+        if not np.isfinite(data.qpos).all() or not np.isfinite(data.qvel).all():
+            raise ValueError("Sweep poses and velocities must be finite.")
+        if self._task_terminated:
+            return
+        elapsed = self.model.opt.timestep if elapsed is None else elapsed
+        count = len(self.trash_names)
+        scraps: list[set[int]] = [set() for _ in range(count)]
+        pan_inside, pan_stable, bin_inside, bin_stable = self._placement(data)
+        pan_load, bin_load = np.zeros(count), np.zeros(count)
+        robot_load = np.zeros(count)
+        bin_external_load = np.zeros(count)
+        supported_by = [[] for _ in range(count)]
+        penetration = np.zeros(count)
+        force = np.empty(6)
+        for contact_index in range(data.ncon):
+            contact = data.contact[contact_index]
+            g1, g2 = int(contact.geom1), int(contact.geom2)
+            if g1 not in self._trash_owner and g2 not in self._trash_owner:
+                continue
+            mujoco.mj_contactForce(self.model, data, contact_index, force)
+            if not np.isfinite(force).all():
+                raise ValueError("Sweep contact loads must be finite.")
+            if contact.dist > 0 and np.linalg.norm(force[:3]) <= 1e-6:
+                continue
+            for mine, other, sign in ((g1, g2, -1), (g2, g1, 1)):
+                if mine not in self._trash_owner:
+                    continue
+                index = self._trash_owner[mine]
+                if self._trash_owner.get(other) == index:
+                    continue
+                scraps[index].add(other)
+                penetration[index] = max(penetration[index], -float(contact.dist))
+                world_force = sign * (force[:3] @ contact.frame.reshape(3, 3))
+                upward = float(world_force @ self._up)
+                if other in self._robot_geom_ids:
+                    robot_load[index] += max(0.0, upward)
+                if other in self._pan_floor:
+                    rotation = data.xmat[self._pan_body].reshape(3, 3)
+                    local_contact = (contact.pos - data.xpos[self._pan_body]) @ rotation
+                    center = (data.xipos[self._trash_bodies[index]] - data.xpos[self._pan_body]) @ rotation
+                    normal_up = sign * float(contact.frame[:3] @ rotation[:, self._pan_up_axis])
+                    if normal_up > 0.5 and center[self._pan_up_axis] > local_contact[self._pan_up_axis]:
+                        pan_load[index] += upward
+                if other in self._bin_geoms and sign * float(contact.frame[:3] @ self._up) > 0.5:
+                    bin_load[index] += upward
+                if other in self._trash_owner and upward > 0:
+                    supported_by[index].append((self._trash_owner[other], upward))
+                elif other not in self._trash_owner and other not in self._bin_geoms:
+                    bin_external_load[index] += max(0.0, upward) + np.linalg.norm(world_force - upward * self._up)
+        gripper = np.array([bool(t & self._gripper_geom_ids) for t in scraps])
+        unsupported = np.array([not bool(t & self._support_geom_ids) for t in scraps])
+        self._carried[0] |= gripper & unsupported
+        self._robot_transport[0] |= unsupported & (robot_load >= self.minimum_weight_fraction * self._weights)
+        robot = np.array([bool(t & self._robot_geom_ids) for t in scraps])
+        blocked, brushed_now = self._track_actors(scraps, robot)
+        valid_contact = ~blocked & (penetration <= self.max_penetration_m)
+        valid_bin_contact = valid_contact & (bin_external_load <= 0.02 * self._weights)
+        pan_occupied = pan_inside & (pan_load >= self.minimum_weight_fraction * self._weights)
+        pan_supported = pan_occupied & valid_contact
+        bin_supported = bin_inside & valid_bin_contact & (bin_load >= self.minimum_weight_fraction * self._weights)
+        # Upward force paths allow settled piles rooted in a real container floor.
+        for _ in range(count):
+            for index, supporters in enumerate(supported_by):
+                pan_force = pan_load[index] + sum(load for other, load in supporters if pan_supported[other])
+                occupied_force = pan_load[index] + sum(load for other, load in supporters if pan_occupied[other])
+                pan_occupied[index] |= pan_inside[index] & (
+                    occupied_force >= self.minimum_weight_fraction * self._weights[index]
+                )
+                bin_force = bin_load[index] + sum(load for other, load in supporters if bin_supported[other])
+                pan_supported[index] |= (
+                    pan_inside[index]
+                    & valid_contact[index]
+                    & (pan_force >= self.minimum_weight_fraction * self._weights[index])
+                )
+                bin_supported[index] |= (
+                    bin_inside[index]
+                    & valid_bin_contact[index]
+                    & (bin_force >= self.minimum_weight_fraction * self._weights[index])
+                )
+        direct_deposit = bin_supported & self._robot_transport[0] & self._active_trash_mask[0]
+        if self.staged_reward and direct_deposit.any():
+            self._task_terminated = True
+            self._direct_robot_bin[0] = direct_deposit
+            earned_reward = self._result.reward.copy()
+            self._result = self._score(np.asarray(data.qpos, dtype=np.float32)[None, :])
+            self._result.reward[:] = earned_reward
+            self._result.success[:] = False
+            self._result.metrics.update(
+                task_terminated=np.ones(self._nworld, dtype=bool),
+                ever_failed=np.ones(self._nworld, dtype=bool),
+                terminal_reason="direct_robot_bin_deposit",
+                direct_robot_bin_mask=self._direct_robot_bin.copy(),
+                robot_transport_mask=self._robot_transport.copy(),
+            )
+            return
+        arrived = pan_supported & ~self._pan_occupied[0]
+        self._arrival_valid[0, arrived] = self._last_actor[0, arrived] == _BRUSH
+        self._arrival_valid[0] &= pan_supported & ~blocked
+        pan_eligible = pan_supported & pan_stable & self._arrival_valid[0]
+        self._pan_dwell[0] = np.where(pan_eligible, self._pan_dwell[0] + elapsed, 0.0)
+        captured = pan_eligible & (self._pan_dwell[0] >= self.pan_settling_seconds)
+        self._robot_transport[0, captured] = False
+        self._pan_earned[0] |= captured
+        self._brushed[0] |= captured
+        other_support = np.array(
+            [
+                bool(t - self._pan_geom_ids - self._bin_geoms - self._brush_geom_ids - set(self._trash_owner))
+                for t in scraps
+            ]
         )
-        self._carried[0] |= carried
-        self._track_sweep(scraps, touching[num_trash:])
+        lost_transport = other_support & ~pan_supported & ~bin_supported
+        self._last_actor[0, lost_transport & self._brushed[0] & ~brushed_now & ~blocked] = _NO_ACTOR
+        self._brushed[0] &= ~blocked & ~lost_transport
+        bin_eligible = bin_supported & bin_stable & self._brushed[0]
+        self._bin_dwell[0] = np.where(bin_eligible, self._bin_dwell[0] + elapsed, 0.0)
+        self._settled_in_bin[0] = bin_eligible & (self._bin_dwell[0] >= self.bin_settling_seconds)
+        self._bin_earned |= self._settled_in_bin
+        self._on_pan[0] = pan_supported
+        self._pan_occupied[0] = pan_occupied
         self._result = self._score(np.asarray(data.qpos, dtype=np.float32)[None, :])
 
-    def _track_sweep(self, scraps: list[set[int]], handles: list[set[int]]) -> None:
-        for index, touched in enumerate(handles):
-            if any(touched & left and touched & right for left, right in self._finger_pairs):
-                self._tools_grasped[0, index] = True
-        gripper = np.array([bool(t & self._gripper_geom_ids) for t in scraps], dtype=bool)
-        brush = np.array([bool(t & self._brush_geom_ids) for t in scraps], dtype=bool)
-        on_pan = np.array([bool(t & self._pan_geom_ids) for t in scraps], dtype=bool)
+    def _track_actors(self, scraps: list[set[int]], robot: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        brush = np.array([bool(t & self._brush_head_geom_ids) for t in scraps], dtype=bool)
         actor = self._last_actor[0]
-        neighbors = [set() for _ in scraps]
-        for index, touched in enumerate(scraps):
-            for other in {self._trash_owner[g] for g in touched if g in self._trash_owner}:
-                neighbors[index].add(other)
-                neighbors[other].add(index)
-        # Resolve each complete contact component before assigning dustpan arrival credit.
+        neighbors = [{self._trash_owner[g] for g in touched if g in self._trash_owner} for touched in scraps]
+        blocked = np.zeros(len(scraps), dtype=bool)
+        brushed_now = np.zeros(len(scraps), dtype=bool)
         remaining = set(range(len(scraps)))
         while remaining:
             component = {remaining.pop()}
@@ -222,23 +416,22 @@ class SweepAwayEvaluator:
                     component.add(other)
                     pending.append(other)
             indices = list(component)
-            if gripper[indices].any():
+            if robot[indices].any():
                 pusher = _GRIPPER
+                blocked[indices] = True
             elif brush[indices].any():
                 pusher = _BRUSH
+                brushed_now[indices] = True
             else:
                 pusher = int(actor[indices].max())
             actor[indices] = pusher
-        arrived = on_pan & ~self._on_pan[0]
-        self._brushed[0, arrived] = actor[arrived] == _BRUSH
-        self._brushed[0, actor == _GRIPPER] = False
-        self._on_pan[0] = on_pan
+        return blocked, brushed_now
 
     def evaluate_qpos_batch(self, qpos_batch: np.ndarray) -> TaskEvalResult:
-        if self.staged_reward or self.fail_on_gripper_carry:
+        if self.staged_reward:
             raise NotImplementedError(
                 "Sweep scoring requires every native physics step and contact history. "
-                "Qpos-only geometric scoring requires staged_reward=False and fail_on_gripper_carry=False."
+                "Qpos-only geometric scoring requires staged_reward=False."
             )
         return self._score(qpos_batch)
 
@@ -256,19 +449,14 @@ class SweepAwayEvaluator:
 
         if self._nworld == 1 and (
             not isinstance(active_trash_joints_by_world, (list, tuple))
-            or (
-                active_trash_joints_by_world
-                and all(isinstance(item, str) for item in active_trash_joints_by_world)
-            )
+            or (active_trash_joints_by_world and all(isinstance(item, str) for item in active_trash_joints_by_world))
         ):
             per_world = [active_trash_joints_by_world]
         else:
             per_world = list(active_trash_joints_by_world)
 
         if len(per_world) != self._nworld:
-            raise ValueError(
-                f"Expected active trash metadata for {self._nworld} world(s), got {len(per_world)}"
-            )
+            raise ValueError(f"Expected active trash metadata for {self._nworld} world(s), got {len(per_world)}")
 
         name_to_index = {name: idx for idx, name in enumerate(self.trash_names)}
         mask = np.zeros((self._nworld, len(self.trash_names)), dtype=bool)
@@ -366,9 +554,7 @@ class SweepAwayEvaluator:
     def _score(self, qpos_batch: np.ndarray) -> TaskEvalResult:
         qpos_batch = np.asarray(qpos_batch, dtype=np.float32)
         if qpos_batch.ndim != 2 or qpos_batch.shape[1] != self.model.nq:
-            raise ValueError(
-                f"Expected qpos batch shape (B, {self.model.nq}), got {qpos_batch.shape}"
-            )
+            raise ValueError(f"Expected qpos batch shape (B, {self.model.nq}), got {qpos_batch.shape}")
         if qpos_batch.shape[0] != self._nworld:
             self.reset(nworld=qpos_batch.shape[0])
 
@@ -392,10 +578,7 @@ class SweepAwayEvaluator:
         bin_upper_margin = (self._bin_top_y + self.bin_height_margin_m) - bin_height
         bin_height_margin = np.minimum(bin_lower_margin, bin_upper_margin)
         in_bin_mask = (
-            self._active_trash_mask
-            & (bin_radial_margin >= 0.0)
-            & (bin_lower_margin >= 0.0)
-            & (bin_upper_margin >= 0.0)
+            self._active_trash_mask & (bin_radial_margin >= 0.0) & (bin_lower_margin >= 0.0) & (bin_upper_margin >= 0.0)
         )
 
         x_min, x_max, y_min, y_max = self.table_bounds
@@ -410,32 +593,29 @@ class SweepAwayEvaluator:
         num_scraps_in_bin = in_bin_mask.sum(axis=1).astype(np.int32)
         num_scraps_outside_table_footprint = outside_table_footprint_mask.sum(axis=1).astype(np.int32)
         num_scraps_inside_table_footprint = (
-            self._active_trash_mask & inside_table_footprint_mask
-        ).sum(axis=1).astype(np.int32)
+            (self._active_trash_mask & inside_table_footprint_mask).sum(axis=1).astype(np.int32)
+        )
 
         denom = np.maximum(active_count, 1).astype(np.float32)
         staged = self.staged_reward
         brushed = self._brushed & self._active_trash_mask
         if staged:
-            brushed_in_bin = (in_bin_mask & brushed).sum(axis=1)
-            brushed_on_pan = (self._on_pan & brushed & ~in_bin_mask).sum(axis=1)
-            reward = _TOOL_CREDIT * self._tools_grasped.sum(axis=1) + np.where(
-                active_count > 0, (_DUSTPAN_CREDIT * brushed_on_pan + _BIN_CREDIT * brushed_in_bin) / denom, 0.0
+            pan_milestones = (self._pan_earned & self._active_trash_mask).sum(axis=1)
+            bin_milestones = (self._bin_earned & self._active_trash_mask).sum(axis=1)
+            reward = np.where(
+                active_count > 0, (_DUSTPAN_CREDIT * pan_milestones + _BIN_CREDIT * bin_milestones) / denom, 0.0
             )
-            success = (active_count > 0) & (brushed_in_bin == active_count)
+            success = (active_count > 0) & (bin_milestones == active_count)
         else:
             reward = np.where(active_count > 0, num_scraps_in_bin.astype(np.float32) / denom, 0.0)
             success = (active_count > 0) & (num_scraps_in_bin == active_count)
         carried_mask = self._carried & self._active_trash_mask
-        failed = carried_mask.any(axis=1) if self.fail_on_gripper_carry else np.zeros_like(success)
-        success &= ~failed
-        reward = np.where(failed, 0.0, reward).astype(np.float32)
+        reward = reward.astype(np.float32)
         self._max_scraps_in_bin = np.maximum(self._max_scraps_in_bin, num_scraps_in_bin)
         self._ever_success |= success
 
         scraps_in_bin = [
-            [name for name, in_bin in zip(self.trash_names, world_mask) if bool(in_bin)]
-            for world_mask in in_bin_mask
+            [name for name, in_bin in zip(self.trash_names, world_mask) if bool(in_bin)] for world_mask in in_bin_mask
         ]
         outside_table_footprint_scraps = [
             [name for name, outside_table in zip(self.trash_names, world_mask) if bool(outside_table)]
@@ -455,12 +635,20 @@ class SweepAwayEvaluator:
             "carried_scraps": [
                 [name for name, carried in zip(self.trash_names, world) if bool(carried)] for world in carried_mask
             ],
-            "ever_failed": failed.copy(),
+            "ever_failed": np.zeros(self._nworld, dtype=bool),
+            "task_terminated": np.full(self._nworld, self._task_terminated, dtype=bool),
+            "terminal_reason": None,
+            "direct_robot_bin_mask": self._direct_robot_bin.copy(),
+            "robot_transport_mask": self._robot_transport.copy(),
             "staged_reward": staged,
-            "tools_grasped": self._tools_grasped.copy(),
+            "pan_milestone_mask": (self._pan_earned & self._active_trash_mask).copy(),
+            "bin_milestone_mask": (self._bin_earned & self._active_trash_mask).copy(),
+            "valid_transport_mask": brushed.copy(),
+            "pan_settling_seconds": self._pan_dwell.copy(),
+            "bin_settling_seconds": self._bin_dwell.copy(),
             "num_scraps_on_dustpan": (self._on_pan & self._active_trash_mask).sum(axis=1).astype(np.int32),
             "num_brushed_scraps_on_dustpan": (self._on_pan & brushed & ~in_bin_mask).sum(axis=1).astype(np.int32),
-            "num_brushed_scraps_in_bin": (in_bin_mask & brushed).sum(axis=1).astype(np.int32),
+            "num_brushed_scraps_in_bin": (self._settled_in_bin & self._active_trash_mask).sum(axis=1).astype(np.int32),
             "max_scraps_in_bin_so_far": self._max_scraps_in_bin.copy(),
             "ever_success": self._ever_success.copy(),
             "trash_in_bin_mask": in_bin_mask,
