@@ -7,6 +7,7 @@
 import hashlib
 import http.client
 import json
+import re
 import shlex
 import shutil
 import sys
@@ -267,6 +268,23 @@ class PrepareConfig:
         tyro.conf.arg(
             help="Where external (plugin) tasks fetch their asset packs: a directory, "
             "http(s):// or s3:// prefix. Defaults to $ABC_SIM_ASSET_SOURCE."
+        ),
+    ] = None
+    sim_asset_snapshot_root: Annotated[
+        Path | None,
+        tyro.conf.arg(
+            help="Opt in to verified local snapshots of external task packs. "
+            "Existing absolute directory; each pack uses a child container. "
+            "Requires --sim-asset-snapshot-manifests."
+        ),
+    ] = None
+    sim_asset_snapshot_manifests: Annotated[
+        Path | None,
+        tyro.conf.arg(
+            help="JSON mapping external pack names to independently approved "
+            "abc-local-asset-snapshot-v1 manifests. Snapshot preparation requires "
+            "local source directories; existing snapshots are verified without "
+            "falling back to their sources."
         ),
     ] = None
     sim_bundle: Annotated[
@@ -977,26 +995,110 @@ def resolve_sim_task(name):
         raise SystemExit(f"error: unknown --sim-task {name!r}") from None
 
 
-def prefetch_external_task_assets(scene, source=None):
-    """Fetch the asset packs of an external (plugin) task; False if ``scene`` is not one."""
+def prefetch_external_task_assets(
+    scene, source=None, *, snapshot_root=None, snapshot_manifests=None
+):
+    """Prepare external task packs; return False for an unregistered scene.
+
+    Snapshot mode copies local delivered trees or verifies existing containers
+    against caller-approved manifests and returns pack-to-content Path mappings.
+    Default mode returns True for registered tasks. Printed overrides select content;
+    the caller must bind those overrides and qualify complete asset references,
+    code, calibration, ownership, release identity, and snapshot retention.
+    """
+    if (snapshot_root is None) != (snapshot_manifests is None):
+        raise ValueError("Snapshot root and manifests must be supplied together.")
     try:
         from abc_sim.plugins import maybe_get_external_task
     except ImportError:
+        if snapshot_root is not None:
+            raise
         return False
     task = maybe_get_external_task(scene)
     if task is None:
         return False
+    if snapshot_root is not None:
+        from abc_sim.asset_source import prepare_local_snapshot, verify_local_snapshot
+
+        snapshot_root = Path(snapshot_root)
+        if not snapshot_root.is_absolute() or ".." in snapshot_root.parts:
+            raise ValueError("Snapshot root must be absolute without '..' components.")
+        if not isinstance(snapshot_manifests, dict):
+            raise ValueError("Snapshot manifests must map pack names to manifests.")
+        if set(snapshot_manifests) != {pack.name for pack in task.assets}:
+            raise ValueError("Approved snapshot manifests must exactly match requested packs.")
+        for pack in task.assets:
+            if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", pack.name) is None:
+                raise ValueError(f"Unsafe snapshot pack name: {pack.name!r}")
+            if (
+                Path(pack.subdir).is_absolute()
+                or ".." in Path(pack.subdir).parts
+                or "\\" in pack.subdir
+            ):
+                raise ValueError(f"Unsafe snapshot pack subdirectory: {pack.subdir!r}")
+    snapshot_paths = {}
     for pack in task.assets:
-        print(f"[sim] {scene}: asset pack {pack.name} -> {pack.path(source)}")
-    return True
+        if snapshot_root is None:
+            path = pack.path(source)
+        else:
+            destination = snapshot_root / pack.name
+            expected = snapshot_manifests[pack.name]
+            if destination.is_symlink() or destination.exists():
+                content = verify_local_snapshot(destination, expected_manifest=expected)
+            else:
+                content = prepare_local_snapshot(
+                    pack.location(source), destination, expected_manifest=expected
+                )
+            path = content / pack.subdir if pack.subdir else content
+            if not path.is_dir():
+                raise FileNotFoundError(
+                    f"Snapshot pack {pack.name!r} has no directory {pack.subdir!r}."
+                )
+            key = "ABC_SIM_ASSET_SOURCE_" + re.sub(r"[^A-Za-z0-9]", "_", pack.name).upper()
+            print(f"[snapshot] runtime override: {key}={shlex.quote(str(content))}")
+            snapshot_paths[pack.name] = content
+        print(f"[sim] {scene}: asset pack {pack.name} -> {path}")
+    return True if snapshot_root is None else snapshot_paths
 
 
-def sim_task_packages(tasks, asset_source=None):
+def sim_task_packages(
+    tasks, asset_source=None, *, snapshot_root=None, snapshot_manifests=None
+):
+    """Select built-in packages; snapshot mode also returns verified pack paths."""
+    if (snapshot_root is None) != (snapshot_manifests is None):
+        raise ValueError("Snapshot root and manifests must be supplied together.")
+    scenes = [(task, resolve_sim_task(task)) for task in tasks]
+    external = {}
+    if snapshot_root is not None:
+        for _, scene in scenes:
+            if scene not in SIM_TASK_PACKAGES:
+                from abc_sim.plugins import maybe_get_external_task
+
+                task = maybe_get_external_task(scene)
+                if task is None:
+                    raise ValueError(f"No external asset declaration for {scene!r}.")
+                external[scene] = {pack.name for pack in task.assets}
+        requested = {name for names in external.values() for name in names}
+        if not isinstance(snapshot_manifests, dict) or set(snapshot_manifests) != requested:
+            raise ValueError("Approved snapshot manifests must exactly match requested packs.")
     wanted = set(SIM_BASE_PACKAGES)
-    for task in tasks:
-        scene = resolve_sim_task(task)
-        if scene not in SIM_TASK_PACKAGES and prefetch_external_task_assets(scene, asset_source):
-            continue
+    snapshot_paths = {}
+    for task, scene in scenes:
+        if scene not in SIM_TASK_PACKAGES:
+            manifests = (
+                {name: snapshot_manifests[name] for name in external[scene]}
+                if snapshot_root is not None else None
+            )
+            prepared = prefetch_external_task_assets(
+                scene,
+                asset_source,
+                snapshot_root=snapshot_root,
+                snapshot_manifests=manifests,
+            )
+            if prepared is not False:
+                if snapshot_root is not None:
+                    snapshot_paths.update(prepared)
+                continue
         extra = SIM_TASK_PACKAGES.get(scene)
         if extra is None:
             mapped = ", ".join(sorted(SIM_TASK_PACKAGES))
@@ -1006,7 +1108,7 @@ def sim_task_packages(tasks, asset_source=None):
                 f"       use --sim to install every package instead."
             )
         wanted.update(extra)
-    return wanted
+    return wanted if snapshot_root is None else (wanted, snapshot_paths)
 
 
 def fetch_sim_data_manifest(cache, *, force=False):
@@ -1341,6 +1443,18 @@ def prepare_sim_data(config: PrepareConfig, cache):
 
 def prepare_sim(config: PrepareConfig):
     """Install the requested asset packages. Returns the number that failed."""
+    if (config.sim_asset_snapshot_root is None) != (
+        config.sim_asset_snapshot_manifests is None
+    ):
+        raise ValueError("Snapshot root and manifests must be supplied together.")
+    snapshot_options = {}
+    if config.sim_asset_snapshot_root is not None:
+        snapshot_options = {
+            "snapshot_root": config.sim_asset_snapshot_root,
+            "snapshot_manifests": json.loads(
+                config.sim_asset_snapshot_manifests.read_text()
+            ),
+        }
     packages = load_sim_manifest()
     if config.sim_list:
         for pkg in packages.values():
@@ -1354,14 +1468,32 @@ def prepare_sim(config: PrepareConfig):
     if config.sim:
         # Everything except the RoboCasa packs, which pull from a third-party host.
         wanted |= set(packages) - {ROBOCASA_PACKAGE}
-    if config.sim_task:
-        wanted |= sim_task_packages(config.sim_task, config.sim_asset_source)
-    if config.sim_bundle:
-        wanted |= sim_task_packages(config.sim_bundle, config.sim_asset_source)
-    if config.sim_data:
-        # Episode data is only useful next to the meshes it was recorded against, so
-        # --sim-data installs its tasks' assets too.
-        wanted |= sim_task_packages(sim_data_scenes(config.sim_data))
+    if snapshot_options:
+        tasks = (
+            *config.sim_task,
+            *config.sim_bundle,
+            *(sim_data_scenes(config.sim_data) if config.sim_data else ()),
+        )
+        selected, snapshot_paths = sim_task_packages(
+            tasks, config.sim_asset_source, **snapshot_options
+        )
+        wanted |= selected
+        print(
+            "[snapshot-bindings] "
+            + json.dumps(
+                {name: str(path) for name, path in snapshot_paths.items()},
+                sort_keys=True,
+            )
+        )
+    else:
+        if config.sim_task:
+            wanted |= sim_task_packages(config.sim_task, config.sim_asset_source)
+        if config.sim_bundle:
+            wanted |= sim_task_packages(config.sim_bundle, config.sim_asset_source)
+        if config.sim_data:
+            # Episode data is only useful next to the meshes it was recorded against, so
+            # --sim-data installs its tasks' assets too.
+            wanted |= sim_task_packages(sim_data_scenes(config.sim_data))
     for name in config.sim_package:
         if name not in packages:
             raise SystemExit(f"error: unknown --sim-package {name!r}; see --sim-list")
@@ -1421,6 +1553,13 @@ def prepare_sim(config: PrepareConfig):
 def main(config: PrepareConfig):
     # Keep status lines interleaved with the stderr progress bars when output is a pipe.
     sys.stdout.reconfigure(line_buffering=True)
+    if (
+        config.sim_asset_snapshot_root is not None
+        or config.sim_asset_snapshot_manifests is not None
+    ) and not (config.sim_task or config.sim_bundle or config.sim_data):
+        raise SystemExit(
+            "error: snapshot options require --sim-task, --sim-bundle or --sim-data"
+        )
     pretrained_requested = config.pretrained or config.vla_pretrained
     assets_requested = bool(
         config.sim
