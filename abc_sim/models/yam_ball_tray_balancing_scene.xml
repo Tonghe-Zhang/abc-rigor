@@ -430,6 +430,12 @@
     </body>
   </worldbody>
 
+  <contact>
+    <pair name="ball_tray_ball_floor" geom1="ball_tray_ball_geom" geom2="ball_tray_floor_collision"
+      condim="6" friction="0.08 0.08 0.00001 0.000001 0.000001"
+      solref="0.006 1" solimp="0.9955 0.998 0.001 0.5 2"/>
+  </contact>
+
   <!-- Equality constraints: mirror left/right finger per arm -->
   <equality>
     <joint joint1="left_left_finger" joint2="left_right_finger" polycoef="0 -1 0 0 0"/>

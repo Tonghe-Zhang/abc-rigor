@@ -1,0 +1,22 @@
+{
+  "large_ball_probability": null,
+  "ball_color_mode": "legacy",
+  "mixture": {
+    "pingpong_diameter_m_range": [0.04, 0.0406],
+    "pingpong_mass_kg_range": [0.00267, 0.00277],
+    "pickleball_diameter_m_range": [0.073, 0.0754888],
+    "pickleball_mass_kg_range": [0.0221, 0.0265],
+    "varied_diameter_m_range": [0.04, 0.12],
+    "varied_mass_kg_range": [0.00267, 0.0265],
+    "inertia_ratio_range": [0.6, 0.6666666666666666],
+    "lower_probability": 0.2,
+    "main_sliding_friction_range": [0.2, 0.3],
+    "lower_sliding_friction_range": [0.05, 0.2],
+    "revision": "focused_40_40_20_v1",
+    "tray_print": {
+      "density_kg_m3_range": [1178.0, 1302.0],
+      "infill_fraction_range": [0.25, 0.4],
+      "profile_revision": "bambu_h2d_pla_estimate_v1"
+    }
+  }
+}

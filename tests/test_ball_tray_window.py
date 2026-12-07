@@ -40,7 +40,7 @@ XML = f"""
 
 # The task spec scores the sampled duration (hold_window_s=None) with the training-data prompt; the 10-15 s window
 # evaluator these tests build keeps its window prompt.
-PROMPT = "balance the ball in the tray for at least 10 seconds"
+PROMPT = "balance the ball in the tray for at least 10 seconds, then gently place the tray on the table"
 WINDOW_PROMPT = "keep the ball balanced on the tray for 10 to 15 seconds, then gently place the tray on the table"
 # The timing tests below were written for lift 0.1 / hold 0.8 / placement 0.1; they exercise the credit clocks, so
 # they keep those weights. LoweringCreditTest covers the RL default weights and the lowering credit.
@@ -308,13 +308,14 @@ class BallTrayWindowTest(_BallTrayHarness, unittest.TestCase):
         self.assertEqual(self.score(done), (False, 0.9))
         self.assertTrue(done.metrics["ball_lost_after_hold"][0])
 
-    def test_grip_loss_before_touchdown_invalidates_placement(self):
+    def test_safe_grip_gap_before_regrasp_at_touchdown_preserves_placement(self):
         self.hold(1, 11)
         self.sample(11.2, LOW_Z, held=False)
         self.sample(11.4, REST_Z)
-        self.assertEqual(self.score(self.sample(12.4, REST_Z)), (False, 0.9))
+        self.assertEqual(self.score(self.sample(12.4, REST_Z)), (True, 1.0))
 
     def test_lowering_must_reach_table_within_five_seconds(self):
+        self.use_evaluator(max_lowering_s=5.0)
         self.hold(1, 11)
         self.sample(11.1, LOW_Z)
         self.sample(16.2, LOW_Z)
@@ -694,7 +695,7 @@ class BallTrayWindowTest(_BallTrayHarness, unittest.TestCase):
         runtime.on_task_evaluation(self.sample(0, REST_Z))
         self.assertEqual(
             runtime.observation_prompt(),
-            "balance the ball in the tray for at least 7 seconds",
+            "balance the ball in the tray for at least 7 seconds, then gently place the tray on the table",
         )
 
 

@@ -19,7 +19,10 @@ def sample_hold_duration_s(seed: int | np.random.Generator | None) -> float:
 
 
 def format_hold_prompt(duration_s: float) -> str:
-    return f"balance the ball in the tray for at least {duration_s:g} seconds"
+    return (
+        f"balance the ball in the tray for at least {duration_s:g} seconds, "
+        "then gently place the tray on the table"
+    )
 
 
 HOLD_WINDOW_S = (10.0, 15.0)
@@ -44,6 +47,7 @@ _OVERTIME_PENALTY_CAP = 0.2
 # tray floor for at most 0.1 s while the ball is plainly held; treat those as support.
 _BALL_FLOOR_GAP_TOLERANCE_M = 5e-4
 _BALL_SUPPORT_GRACE_S = 0.15
+PLACEMENT_QUALIFICATION_REVISION = "current-attempt-safe-descent-v1"
 
 
 def _touching(data: mujoco.MjData, first: set[int], second: set[int]) -> bool:
@@ -69,19 +73,24 @@ class BallTrayBalancingEvaluator:
 
     A valid hold requires tray support of the ball, distinct hands on both
     handles, no direct ball grasp, and a tray lifted clear of the table. Lift
-    earns 0.1 once; the longest valid hold earns up to 0.8. Interruptions reset
+    earns 0.1 once; the longest valid hold earns up to 0.5. Interruptions reset
     the current hold without erasing either credit.
 
     Native physics ticks advance the timer; reward queries read its cached
-    result. Ball support includes gaps up to 0.01 mm above the collision floor,
-    measured in the floor frame using the compiled ball radius. Larger
-    separations interrupt the hold.
+    result. Ball support includes gaps up to 0.5 mm above the collision floor,
+    with a 0.15 s support grace. Larger or sustained separations break the hold.
 
-    Placement earns 0.1 and succeeds only after the immediately preceding hold
-    meets its target, lowering takes at most ``max_lowering_s``, and the ball
-    stays supported through gentle touchdown and ``settle_s`` of continuous
-    table contact. An early safe placement keeps the banked credit and permits
-    another hold without starting an overtime clock before qualification.
+    A full continuous hold qualifies the current placement attempt. Safe
+    descent retains that qualification through grip gaps and table-edge contact,
+    independent of the lift threshold. Ball loss or forbidden contact revokes
+    it, as does a full relift after touchdown; another continuous hold is needed.
+    Placement earns 0.25 after gentle touchdown and ``settle_s`` of continuous
+    safe table support. Handles are required at touchdown, not throughout
+    descent or settling. Lowering earns up to 0.15 independently.
+    ``max_lowering_s`` optionally limits the interval from first descent below
+    the lift threshold or table contact to touchdown. ``None`` selects the
+    mode default: five seconds for a bounded window, no cap for a sampled
+    "at least" target. An early safe placement permits a fresh continuous hold.
 
     Window mode deducts 0.02 per second beyond the upper bound, capped at 0.2
     and the earned credit. The placement clock starts when the first continuous
@@ -91,8 +100,8 @@ class BallTrayBalancingEvaluator:
     touchdown pauses the clock; interrupted settling resumes from the same
     anchor, including the failed settling interval. Finalized placement excludes
     its proven settling time.
-    ``hold_window_s=None`` uses the sampled target with the same credit and
-    placement rules, without overtime because its prompt has no upper bound.
+    ``hold_window_s=None`` uses the sampled target without overtime or an
+    implicit lowering cap, because its prompt has no upper bound.
     """
 
     requires_step_updates = True
@@ -113,7 +122,7 @@ class BallTrayBalancingEvaluator:
         require_ball_on_tray_when_lowered: bool = True,
         forbid_gripper_ball_contact: bool = True,
         hold_window_s: tuple[float, float] | None = HOLD_WINDOW_S,
-        max_lowering_s: float = 5.0,
+        max_lowering_s: float | None = None,
         require_handles_at_touchdown: bool = True,
         settle_s: float = 1.0,
         lift_reward: float = _LIFT_REWARD,
@@ -142,10 +151,16 @@ class BallTrayBalancingEvaluator:
             and not 0.0 < self.hold_window_s[0] <= self.hold_window_s[1]
         ):
             raise ValueError("hold_window_s must be (low, high) with 0 < low <= high")
-        self.max_lowering_s = float(max_lowering_s)
+        self.max_lowering_s = (
+            (5.0 if self.hold_window_s is not None else None)
+            if max_lowering_s is None
+            else float(max_lowering_s)
+        )
         self.require_handles_at_touchdown = bool(require_handles_at_touchdown)
         self.settle_s = float(settle_s)
-        if not np.isfinite(self.max_lowering_s) or self.max_lowering_s <= 0.0:
+        if self.max_lowering_s is not None and (
+            not np.isfinite(self.max_lowering_s) or self.max_lowering_s <= 0.0
+        ):
             raise ValueError("max_lowering_s must be positive and finite")
         if not np.isfinite(self.settle_s) or self.settle_s < 0.0:
             raise ValueError("settle_s must be nonnegative and finite")
@@ -516,15 +531,13 @@ class BallTrayBalancingEvaluator:
         self._first_lift_at[first_lift] = now[first_lift]
         start = valid_hold & ~self._was_valid_hold
         self._hold_started_at[start] = now[start]
-        # A hold can transition into lowering, but not through grip or ball loss.
-        self._gentle_touch[active & (lifted | ~ball_ok)] = False
-        lowering = active & ~lifted & ball_ok & (handles_held | self._gentle_touch)
-        begin_lowering = self._was_valid_hold & lowering
-        self._lowering_started_at[begin_lowering] = now[begin_lowering]
-        self._lowering_hold_s[begin_lowering] = self._current_hold_s[begin_lowering]
-        interrupted = active & ~lowering
-        self._lowering_started_at[interrupted] = np.nan
-        self._lowering_hold_s[interrupted] = 0.0
+        # Qualification belongs to this safe carry, not to a height/grip phase.
+        relift = lifted & ~table_contact & self._gentle_touch
+        invalidated = active & (~ball_ok | relift)
+        self._gentle_touch[invalidated] = False
+        self._lowering_started_at[invalidated] = np.nan
+        self._lowering_hold_s[invalidated] = 0.0
+        self._settle_qualified[invalidated] = False
         self._hold_started_at[active & ~valid_hold] = np.nan
         self._current_hold_s[active] = np.where(
             valid_hold, now - self._hold_started_at, 0.0
@@ -532,16 +545,24 @@ class BallTrayBalancingEvaluator:
         self._best_hold_s = np.maximum(self._best_hold_s, self._current_hold_s)
         self._was_valid_hold = valid_hold
         current_complete = valid_hold & (self._current_hold_s >= self._hold_duration_s)
+        self._lowering_hold_s[current_complete] = self._current_hold_s[current_complete]
         first_complete = current_complete & np.isnan(self._qualified_hold_at)
         self._qualified_hold_at[first_complete] = (
             self._hold_started_at + self._hold_duration_s
         )[first_complete]
         self._qualified_lift[first_complete] = tray_lift[first_complete]
-        lowering_qualified = (
-            lowering
-            & (self._lowering_hold_s >= self._hold_duration_s)
-            & (now <= self._lowering_started_at + self.max_lowering_s)
+        placement_qualified = active & ball_ok & (
+            self._lowering_hold_s >= self._hold_duration_s
         )
+        begin_lowering = (
+            placement_qualified
+            & (~lifted | table_contact)
+            & np.isnan(self._lowering_started_at)
+        )
+        self._lowering_started_at[begin_lowering] = now[begin_lowering]
+        lowering_qualified = placement_qualified.copy()
+        if self.max_lowering_s is not None:
+            lowering_qualified &= now <= self._lowering_started_at + self.max_lowering_s
         self._ball_lost |= (
             active & ~ball_ok & (self._best_hold_s >= self._hold_duration_s)
         )
@@ -555,6 +576,12 @@ class BallTrayBalancingEvaluator:
         interrupted_settle = settling & ~safe_support
         self._settle_started_at[interrupted_settle] = np.nan
         self._settle_qualified[interrupted_settle] = False
+        # An edge can touch while the tray center is still above the lift threshold.
+        gentle_contact = (
+            active & table_contact & ball_ok & handles_held
+            & ~np.isnan(self._first_lift_at)
+        )
+        self._gentle_touch[gentle_contact] = True
         gentle = (
             handles_held | self._gentle_touch
             if self.require_handles_at_touchdown
@@ -658,7 +685,9 @@ class BallTrayBalancingEvaluator:
                     ).copy()
                 ),
                 "hold_complete": hold_complete,
-                "perturbations_allowed": valid_hold & ~current_complete,
+                "perturbations_allowed": valid_hold & ~placement_qualified,
+                "placement_qualified": placement_qualified,
+                "placement_qualification_revision": PLACEMENT_QUALIFICATION_REVISION,
                 "ball_lost_after_hold": self._ball_lost.copy(),
                 "ball_loss_started_at_s": np.where(
                     np.isnan(self._loss_started_at), None, self._loss_started_at

@@ -29,3 +29,6 @@ packages = [
     "abc_sim.task_eval",
     "abc_sim.task_runtime",
 ]
+
+[tool.setuptools.package-data]
+abc_sim = ["randomization/tasks/ball_tray_print_profile.json"]

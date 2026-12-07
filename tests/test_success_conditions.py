@@ -265,7 +265,8 @@ class BallTrayTest(unittest.TestCase):
                 duration = state.metadata["hold_duration_s"]
                 self.assertEqual(state.metadata["prompt"], WINDOW_PROMPT)
                 prompt = (
-                    f"balance the ball in the tray for at least {duration:g} seconds"
+                    f"balance the ball in the tray for at least {duration:g} seconds, "
+                    "then gently place the tray on the table"
                 )
                 self.assertEqual(state.metadata["balance_duration_s"], duration)
                 self.evaluator.reset()
@@ -285,7 +286,7 @@ class BallTrayTest(unittest.TestCase):
         runtime.bind(self.model, self.data)
         runtime.after_reset(self.model, self.data, randomization=self.randomization)
         runtime.on_task_evaluation(self.sample(0))
-        prompt = "balance the ball in the tray for at least 5 seconds"
+        prompt = "balance the ball in the tray for at least 5 seconds, then gently place the tray on the table"
         self.assertEqual(runtime.observation_prompt(), prompt)
         for timestamp in (1, 6):
             runtime.on_task_evaluation(self.sample(timestamp, lifted=True))

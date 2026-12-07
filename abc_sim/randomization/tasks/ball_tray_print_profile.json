@@ -1,0 +1,201 @@
+{
+  "schema": "balltray-pla-print-estimate-v1",
+  "archive_sha256": "b83c7d38c601ef2b85e082f5da7f9215f56cbfbc99bfd269848bfe9309f76535",
+  "tray_stl_sha256": "e3013bec93c42f662e55041b6b61f6add19b391f7ed8b961ccb40a5594baf062",
+  "geometry_verified_against_supplied_stl": true,
+  "three_mf_contains_slicer_settings": false,
+  "assumptions": {
+    "printer": "Bambu H2D (user assumption)",
+    "material": "standard PLA",
+    "density_kg_m3_range": [
+      1178.0,
+      1302.0
+    ],
+    "nominal_density_kg_m3": 1240.0,
+    "layer_height_m": 0.0002,
+    "assumed_line_width_m": 0.00042,
+    "wall_count": 4,
+    "wall_thickness_m": 0.00168,
+    "top_bottom_layers_each": 5,
+    "top_bottom_thickness_m": 0.001,
+    "infill_fraction_range": [
+      0.25,
+      0.4
+    ],
+    "orientation": "whole tray, floor flat on bed, handles upright",
+    "method": "analytic shell plus homogenized infill; not actual slicer toolpaths"
+  },
+  "moment_order": [
+    "volume",
+    "x",
+    "y",
+    "z",
+    "xx",
+    "yy",
+    "zz",
+    "xy",
+    "xz",
+    "yz"
+  ],
+  "frame": "simulator tray body frame in SI; STL origin shifted down 0.004 m",
+  "shell_unit_density_moments": [
+    0.0002690162687999999,
+    -5.8435368343925125e-22,
+    4.1674021004911576e-21,
+    3.4437979135999834e-06,
+    1.8629105457981016e-06,
+    3.3322810921707016e-06,
+    2.4787814307839936e-07,
+    -5.726362970320344e-22,
+    -2.2381860606748628e-23,
+    1.6088543800148185e-22
+  ],
+  "core_unit_density_moments": [
+    0.0007321357312000005,
+    5.8435368343925e-22,
+    -2.270048298641525e-21,
+    8.988202086400026e-06,
+    4.7249878435352305e-06,
+    8.546073937162634e-06,
+    6.530133342549348e-07,
+    2.8685086814542175e-22,
+    2.2381860606748622e-23,
+    -8.688863972934614e-23
+  ],
+  "solid": {
+    "effective_material_volume_m3": 0.0010011520000000004,
+    "mass_kg": 1.2414284800000004,
+    "com_m": [
+      -1.2524178555075616e-33,
+      1.8951705653583392e-18,
+      0.012417694815572465
+    ],
+    "inertia_kg_m2": [
+      [
+        0.01565483845865215,
+        3.543739318193997e-19,
+        -1.3233485407542335e-35
+      ],
+      [
+        3.543739318193997e-19,
+        0.009094672225052143,
+        -6.254068687646502e-20
+      ],
+      [
+        -1.3233485407542335e-35,
+        -6.254068687646502e-20,
+        0.022898154239146668
+      ]
+    ]
+  },
+  "nominal_25_percent": {
+    "effective_material_volume_m3": 0.0004520502016,
+    "mass_kg": 0.560542249984,
+    "com_m": [
+      -9.69505734160121e-19,
+      7.963473997111866e-18,
+      0.012588974443673802
+    ],
+    "inertia_kg_m2": [
+      [
+        0.0072022784934115255,
+        6.21145239194642e-19,
+        1.3973665728474673e-20
+      ],
+      [
+        6.21145239194642e-19,
+        0.004195722326885006,
+        -1.1636699962206756e-19
+      ],
+      [
+        1.3973665728474673e-20,
+        -1.1636699962206756e-19,
+        0.010556066783097656
+      ]
+    ]
+  },
+  "nominal_40_percent": {
+    "effective_material_volume_m3": 0.00056187056128,
+    "mass_kg": 0.6967194959872001,
+    "com_m": [
+      -6.240088629395707e-19,
+      5.8009495525256426e-18,
+      0.012527936562692011
+    ],
+    "inertia_kg_m2": [
+      [
+        0.008892795174631242,
+        5.677909777195935e-19,
+        1.1205469359452028e-20
+      ],
+      [
+        5.677909777195935e-19,
+        0.0051755169946900255,
+        -1.0576783533031077e-19
+      ],
+      [
+        1.1205469359452028e-20,
+        -1.0576783533031077e-19,
+        0.013024484274307458
+      ]
+    ]
+  },
+  "minimum_unscaled": {
+    "effective_material_volume_m3": 0.0004520502016,
+    "mass_kg": 0.5325151374848,
+    "com_m": [
+      -9.69505734160121e-19,
+      7.963473997111866e-18,
+      0.012588974443673802
+    ],
+    "inertia_kg_m2": [
+      [
+        0.00684216456874095,
+        5.900879772349099e-19,
+        1.327498244205094e-20
+      ],
+      [
+        5.900879772349099e-19,
+        0.003985936210540756,
+        -1.1054864964096418e-19
+      ],
+      [
+        1.327498244205094e-20,
+        -1.1054864964096418e-19,
+        0.010028263443942772
+      ]
+    ]
+  },
+  "maximum_unscaled": {
+    "effective_material_volume_m3": 0.00056187056128,
+    "mass_kg": 0.73155547078656,
+    "com_m": [
+      -6.240088629395707e-19,
+      5.8009495525256426e-18,
+      0.012527936562692011
+    ],
+    "inertia_kg_m2": [
+      [
+        0.009337434933362804,
+        5.961805266055731e-19,
+        1.1765742827424628e-20
+      ],
+      [
+        5.961805266055731e-19,
+        0.005434292844424526,
+        -1.110562270968263e-19
+      ],
+      [
+        1.1765742827424628e-20,
+        -1.110562270968263e-19,
+        0.01367570848802283
+      ]
+    ]
+  },
+  "limitations": [
+    "No measured tray weight, original slicer profile, or sliced G-code supplied.",
+    "Line width, wall thickness, and skin treatment are explicit approximations.",
+    "Homogenized infill omits toolpath anisotropy, fasteners, glue, and retained supports.",
+    "Not a calibrated friction/contact model."
+  ]
+}

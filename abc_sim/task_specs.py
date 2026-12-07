@@ -354,7 +354,7 @@ _TASK_SPECS: tuple[SimTaskSpec, ...] = (
         # Demonstrations and post-training use the per-episode requirement "balance the
         # ball in the tray for at least X seconds" (X sampled in 5-15 s); the randomizer
         # writes the live prompt and the evaluator scores that sampled target.
-        prompt="balance the ball in the tray for at least 10 seconds",
+        prompt="balance the ball in the tray for at least 10 seconds, then gently place the tray on the table",
         description="Hold the lifted tray with the ball balanced for the sampled duration, then gently "
         "place it on the table with the ball still on it.",
         evaluator_name="ball_tray_balancing",

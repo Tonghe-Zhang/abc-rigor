@@ -2,11 +2,206 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields as _fields
-from typing import Any
+import math
+from dataclasses import dataclass
+from dataclasses import fields as _fields
+from typing import Any, Literal
 
 _NUTS_BOLTS_MAX_OBJECTS_PER_TYPE = 20
 _LEGO_MAX_BLOCKS_PER_COLOR = 9
+
+
+def _ball_tray_interval(value: Any, name: str, *, allow_zero: bool = False) -> tuple[float, float]:
+    if (
+        not isinstance(value, (tuple, list))
+        or len(value) != 2
+        or any(type(x) not in (int, float) or not math.isfinite(x) for x in value)
+        or value[0] > value[1]
+        or (value[0] < 0 if allow_zero else value[0] <= 0)
+    ):
+        domain = "nonnegative" if allow_zero else "positive"
+        raise ValueError(f"{name} must be an ordered pair of finite {domain} numbers.")
+    return tuple(map(float, value))
+
+
+@dataclass(frozen=True)
+class BallTrayPhysicsRequest:
+    """Independent ball mass, isotropic inertia ratio, and ball-floor sliding friction."""
+
+    mass_kg_range: tuple[float, float]
+    sliding_friction_range: tuple[float, float]
+    inertia_ratio_range: tuple[float, float] = (0.4, 2 / 3)
+    sliding_friction_distribution: str = "log_uniform"
+
+    def __post_init__(self) -> None:
+        for name in ("mass_kg_range", "sliding_friction_range", "inertia_ratio_range"):
+            interval = _ball_tray_interval(getattr(self, name), name, allow_zero=name == "sliding_friction_range")
+            object.__setattr__(self, name, interval)
+        if self.inertia_ratio_range[1] > 2 / 3:
+            raise ValueError("inertia_ratio_range must not exceed 2/3 for an isotropic ball.")
+        if type(self.sliding_friction_distribution) is not str or self.sliding_friction_distribution not in (
+            "uniform",
+            "log_uniform",
+        ):
+            raise ValueError("sliding_friction_distribution must be 'uniform' or 'log_uniform'.")
+        if self.sliding_friction_distribution == "log_uniform" and self.sliding_friction_range[0] <= 0:
+            raise ValueError("log_uniform sliding friction requires a positive lower bound.")
+
+    @classmethod
+    def from_value(cls, value: Any) -> BallTrayPhysicsRequest:
+        if isinstance(value, cls):
+            return value
+        if not isinstance(value, dict):
+            raise TypeError("Ball tray physics must be a dict or BallTrayPhysicsRequest.")
+        unknown = set(value) - {field.name for field in _fields(cls)}
+        if unknown:
+            raise ValueError(f"Unknown BallTrayPhysicsRequest fields: {sorted(unknown, key=str)}")
+        return cls(**value)
+
+
+@dataclass(frozen=True)
+class BallTrayPrintRequest:
+    """Homogenized shell/infill estimate; not an actual weighed or sliced print."""
+
+    density_kg_m3_range: tuple[float, float] = (1178.0, 1302.0)
+    infill_fraction_range: tuple[float, float] = (0.25, 0.40)
+    profile_revision: Literal["bambu_h2d_pla_estimate_v1"] = "bambu_h2d_pla_estimate_v1"
+
+    def __post_init__(self) -> None:
+        if type(self.profile_revision) is not str or self.profile_revision != "bambu_h2d_pla_estimate_v1":
+            raise ValueError("Unknown tray print revision.")
+        object.__setattr__(
+            self, "density_kg_m3_range", _ball_tray_interval(self.density_kg_m3_range, "density_kg_m3_range")
+        )
+        object.__setattr__(
+            self,
+            "infill_fraction_range",
+            _ball_tray_interval(self.infill_fraction_range, "infill_fraction_range", allow_zero=True),
+        )
+        if self.infill_fraction_range[1] > 1:
+            raise ValueError("infill_fraction_range must be within [0, 1].")
+
+    @classmethod
+    def from_value(cls, value: Any) -> BallTrayPrintRequest:
+        if isinstance(value, cls):
+            return value
+        if not isinstance(value, dict):
+            raise TypeError("Tray print must be a dict or BallTrayPrintRequest.")
+        unknown = set(value) - {field.name for field in _fields(cls)}
+        if unknown:
+            raise ValueError(f"Unknown BallTrayPrintRequest fields: {sorted(unknown, key=str)}")
+        return cls(**value)
+
+
+@dataclass(frozen=True)
+class BallTrayMixtureRequest:
+    """Fixed 40/40/20 focus mixture with independent shell-ball mass bounds.
+
+    Friction is a user-provided generic PLA estimate, not pair-calibrated.
+    The single sliding coefficient does not model separate static/dynamic friction.
+    """
+
+    pingpong_diameter_m_range: tuple[float, float] = (0.04000, 0.04060)
+    pingpong_mass_kg_range: tuple[float, float] = (0.00267, 0.00277)
+    pickleball_diameter_m_range: tuple[float, float] = (0.0730, 0.0754888)
+    pickleball_mass_kg_range: tuple[float, float] = (0.0221, 0.0265)
+    varied_diameter_m_range: tuple[float, float] = (0.040, 0.120)
+    varied_mass_kg_range: tuple[float, float] = (0.00267, 0.0265)
+    inertia_ratio_range: tuple[float, float] = (0.60, 2 / 3)
+    lower_probability: float = 0.2
+    main_sliding_friction_range: tuple[float, float] = (0.2, 0.3)
+    lower_sliding_friction_range: tuple[float, float] = (0.05, 0.2)
+    revision: Literal["focused_40_40_20_v1", "focused_ball_profiles_v2"] = "focused_40_40_20_v1"
+    tray_print: BallTrayPrintRequest | None = None
+
+    def __post_init__(self) -> None:
+        if type(self.revision) is not str or self.revision not in (
+            "focused_40_40_20_v1",
+            "focused_ball_profiles_v2",
+        ):
+            raise ValueError("Unknown ball-tray mixture revision.")
+        if (
+            type(self.lower_probability) not in (int, float)
+            or not math.isfinite(self.lower_probability)
+            or not 0 <= self.lower_probability <= 1
+        ):
+            raise ValueError("lower_probability must be a finite number in [0, 1].")
+        for field in _fields(self):
+            if field.name not in ("revision", "lower_probability", "tray_print"):
+                object.__setattr__(self, field.name, _ball_tray_interval(getattr(self, field.name), field.name))
+        if self.tray_print is not None:
+            object.__setattr__(self, "tray_print", BallTrayPrintRequest.from_value(self.tray_print))
+        if not 0.60 <= self.inertia_ratio_range[0] <= self.inertia_ratio_range[1] <= 2 / 3:
+            raise ValueError("Mixture shell inertia_ratio_range must be within [0.60, 2/3].")
+
+    def physics_for(self, cohort: str, friction_cohort: str = "main") -> BallTrayPhysicsRequest:
+        if cohort not in ("pingpong", "pickleball", "varied"):
+            raise ValueError(f"Unknown ball-tray mixture cohort: {cohort!r}.")
+        if friction_cohort not in ("main", "lower"):
+            raise ValueError(f"Unknown ball-tray friction cohort: {friction_cohort!r}.")
+        return BallTrayPhysicsRequest(
+            getattr(self, f"{cohort}_mass_kg_range"),
+            getattr(self, f"{friction_cohort}_sliding_friction_range"),
+            self.inertia_ratio_range,
+            "uniform",
+        )
+
+    @classmethod
+    def from_value(cls, value: Any) -> BallTrayMixtureRequest:
+        if isinstance(value, cls):
+            return value
+        if not isinstance(value, dict):
+            raise TypeError("Ball tray mixture must be a dict or BallTrayMixtureRequest.")
+        unknown = set(value) - {field.name for field in _fields(cls)}
+        if unknown:
+            raise ValueError(f"Unknown BallTrayMixtureRequest fields: {sorted(unknown, key=str)}")
+        return cls(**value)
+
+
+@dataclass(frozen=True)
+class BallTrayResetRequest:
+    """Choose one size sampler, appearance, and optional independent ball physics."""
+
+    large_ball_probability: float | None = 0.25
+    ball_color_mode: str = "legacy"
+    ball_scale_range: tuple[float, float] | None = None
+    physics: BallTrayPhysicsRequest | None = None
+    mixture: BallTrayMixtureRequest | None = None
+
+    def __post_init__(self) -> None:
+        probability = self.large_ball_probability
+        if sum(value is not None for value in (probability, self.ball_scale_range, self.mixture)) != 1:
+            raise ValueError("Exactly one of large_ball_probability, ball_scale_range and mixture must be specified.")
+        if self.mixture is not None:
+            object.__setattr__(self, "mixture", BallTrayMixtureRequest.from_value(self.mixture))
+            if self.physics is not None or self.ball_color_mode != "legacy":
+                raise ValueError("Mixture owns physics and colors; omit physics and leave ball_color_mode='legacy'.")
+        if probability is not None and (
+            type(probability) not in (int, float) or not 0 <= probability <= 1 or not math.isfinite(probability)
+        ):
+            raise ValueError("large_ball_probability must be a finite number in [0, 1].")
+        if self.ball_scale_range is not None:
+            object.__setattr__(self, "ball_scale_range", _ball_tray_interval(self.ball_scale_range, "ball_scale_range"))
+        if self.physics is not None:
+            object.__setattr__(self, "physics", BallTrayPhysicsRequest.from_value(self.physics))
+        if type(self.ball_color_mode) is not str or self.ball_color_mode not in (
+            "legacy",
+            "varied",
+        ):
+            raise ValueError("ball_color_mode must be 'legacy' or 'varied'.")
+
+    @classmethod
+    def from_value(cls, value: Any | None) -> BallTrayResetRequest:
+        if value is None:
+            return cls()
+        if isinstance(value, cls):
+            return value
+        if not isinstance(value, dict):
+            raise TypeError("Ball tray reset request must be a dict or BallTrayResetRequest.")
+        unknown = set(value) - {field.name for field in _fields(cls)}
+        if unknown:
+            raise ValueError(f"Unknown BallTrayResetRequest fields: {sorted(unknown, key=str)}")
+        return cls(**value)
 
 
 @dataclass(frozen=True)
@@ -29,8 +224,7 @@ class DishRackResetRequest:
             return value
         if not isinstance(value, dict):
             raise TypeError(
-                "DishRack reset request must be a dict or DishRackResetRequest, "
-                f"got {type(value).__name__}"
+                f"DishRack reset request must be a dict or DishRackResetRequest, got {type(value).__name__}"
             )
 
         def _optional_str(key: str) -> str | None:
@@ -84,10 +278,7 @@ class MugResetRequest:
         if isinstance(value, cls):
             return value
         if not isinstance(value, dict):
-            raise TypeError(
-                "Mug reset request must be a dict or MugResetRequest, "
-                f"got {type(value).__name__}"
-            )
+            raise TypeError(f"Mug reset request must be a dict or MugResetRequest, got {type(value).__name__}")
 
         raw_variant = value.get("mug_variant")
         raw_variants = value.get("mug_variants")
@@ -102,9 +293,7 @@ class MugResetRequest:
         if raw_variant_pool is None:
             mug_variant_pool = None
         elif isinstance(raw_variant_pool, str):
-            mug_variant_pool = tuple(
-                item.strip() for item in raw_variant_pool.split(",") if item.strip()
-            )
+            mug_variant_pool = tuple(item.strip() for item in raw_variant_pool.split(",") if item.strip())
         else:
             mug_variant_pool = tuple(str(variant) for variant in raw_variant_pool)
 
@@ -168,8 +357,7 @@ class WaterBottleResetRequest:
             return value
         if not isinstance(value, dict):
             raise TypeError(
-                "WaterBottle reset request must be a dict or WaterBottleResetRequest, "
-                f"got {type(value).__name__}"
+                f"WaterBottle reset request must be a dict or WaterBottleResetRequest, got {type(value).__name__}"
             )
 
         raw_variant = value.get("bottle_variant")
@@ -222,10 +410,7 @@ class ChessResetRequest:
         if isinstance(value, cls):
             return value
         if not isinstance(value, dict):
-            raise TypeError(
-                "Chess reset request must be a dict or ChessResetRequest, "
-                f"got {type(value).__name__}"
-            )
+            raise TypeError(f"Chess reset request must be a dict or ChessResetRequest, got {type(value).__name__}")
 
         scenario = value.get("scenario")
         color_mode = value.get("color_mode")
@@ -268,10 +453,7 @@ class SweepResetRequest:
         if isinstance(value, cls):
             return value
         if not isinstance(value, dict):
-            raise TypeError(
-                "Sweep reset request must be a dict or SweepResetRequest, "
-                f"got {type(value).__name__}"
-            )
+            raise TypeError(f"Sweep reset request must be a dict or SweepResetRequest, got {type(value).__name__}")
         raw_trash_count = value.get("trash_count")
         randomize_scales = value.get("randomize_scales")
         if randomize_scales is not None:
@@ -297,8 +479,7 @@ class ConveyorPickResetRequest:
             return value
         if not isinstance(value, dict):
             raise TypeError(
-                "Conveyor reset request must be a dict or ConveyorPickResetRequest, "
-                f"got {type(value).__name__}"
+                f"Conveyor reset request must be a dict or ConveyorPickResetRequest, got {type(value).__name__}"
             )
         unknown = set(value) - {"belt_speed_min_m_s", "belt_speed_max_m_s"}
         if unknown:
@@ -346,12 +527,8 @@ class NutsBoltsResetRequest(SortingResetRequest):
     def __post_init__(self) -> None:
         for name in ("nut_count", "bolt_count"):
             value = getattr(self, name)
-            if value is not None and (
-                type(value) is not int or not 1 <= value <= _NUTS_BOLTS_MAX_OBJECTS_PER_TYPE
-            ):
-                raise ValueError(
-                    f"{name} must be an integer between 1 and {_NUTS_BOLTS_MAX_OBJECTS_PER_TYPE}."
-                )
+            if value is not None and (type(value) is not int or not 1 <= value <= _NUTS_BOLTS_MAX_OBJECTS_PER_TYPE):
+                raise ValueError(f"{name} must be an integer between 1 and {_NUTS_BOLTS_MAX_OBJECTS_PER_TYPE}.")
 
 
 @dataclass(frozen=True)
@@ -362,12 +539,8 @@ class LegoBlocksResetRequest(SortingResetRequest):
 
     def __post_init__(self) -> None:
         value = self.blocks_per_color
-        if value is not None and (
-            type(value) is not int or not 1 <= value <= _LEGO_MAX_BLOCKS_PER_COLOR
-        ):
-            raise ValueError(
-                f"blocks_per_color must be an integer between 1 and {_LEGO_MAX_BLOCKS_PER_COLOR}."
-            )
+        if value is not None and (type(value) is not int or not 1 <= value <= _LEGO_MAX_BLOCKS_PER_COLOR):
+            raise ValueError(f"blocks_per_color must be an integer between 1 and {_LEGO_MAX_BLOCKS_PER_COLOR}.")
 
 
 @dataclass(frozen=True)
@@ -377,9 +550,7 @@ class MultiDrawerSearchResetRequest:
     target_count: int | None = None
 
     def __post_init__(self) -> None:
-        if self.target_count is not None and (
-            type(self.target_count) is not int or not 1 <= self.target_count <= 4
-        ):
+        if self.target_count is not None and (type(self.target_count) is not int or not 1 <= self.target_count <= 4):
             raise ValueError("target_count must be an integer between 1 and 4.")
 
     @classmethod
@@ -405,4 +576,4 @@ class _ChessPlacementFailure(RuntimeError):
     """Internal signal that one chess placement attempt should be retried."""
 
 
-__all__ = [name for name in globals() if not name.startswith('__')]
+__all__ = [name for name in globals() if not name.startswith("__")]
