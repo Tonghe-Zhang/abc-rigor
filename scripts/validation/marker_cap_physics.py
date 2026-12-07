@@ -39,15 +39,20 @@ def material_probe_points(design):
     radius = design.barrel_radius
     if design.barrel_sides:
         radius *= np.cos(np.pi / design.barrel_sides)
-    for bottom, top, outer in (
-        (-(design.marker_length - design.insertion_depth), 0.0, radius),
-        (0.0, design.insertion_depth - 2 * design.nib_radius, design.nose_radius),
-    ):
-        for z in np.linspace(bottom + 1e-5, top - 1e-5, 12):
-            for r in (0.0, outer * 0.5, outer * 0.999):
-                for angle in np.linspace(0, 2 * np.pi, 24, endpoint=False):
-                    points.append((r * np.cos(angle), r * np.sin(angle), z))
-    for centre in (design.insertion_depth - 2 * design.nib_radius, design.insertion_depth - design.nib_radius):
+    for z in np.linspace(-(design.marker_length - design.insertion_depth) + 1e-5, -1e-5, 12):
+        for r in (0.0, radius * 0.5, radius * 0.999):
+            for angle in np.linspace(0, 2 * np.pi, 24, endpoint=False):
+                points.append((r * np.cos(angle), r * np.sin(angle), z))
+    # The collision frustum has 64 sides. Its inscribed radius keeps samples
+    # inside each planar face, including angles between the mesh vertices.
+    for z in np.linspace(1e-5, design.nose_length - 1e-5, 12):
+        radius = (design.nose_radius + (design.nose_tip_radius - design.nose_radius) * z / design.nose_length) * np.cos(
+            np.pi / 64
+        )
+        for r in (0.0, radius * 0.5, radius * 0.999):
+            for angle in np.linspace(0, 2 * np.pi, 24, endpoint=False):
+                points.append((r * np.cos(angle), r * np.sin(angle), z))
+    for centre in (design.nose_length, design.insertion_depth - design.nib_radius):
         for dz in np.linspace(-0.99, 0.99, 9):
             radius = design.nib_radius * np.sqrt(1 - dz * dz) * 0.999
             for angle in np.linspace(0, 2 * np.pi, 24, endpoint=False):

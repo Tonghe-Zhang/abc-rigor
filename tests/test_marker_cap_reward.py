@@ -331,7 +331,10 @@ def test_whole_neck_must_fit_even_when_tip_is_on_axis(fixture):
 def test_offset_collar_cannot_cross_actual_shell_when_tip_center_is_inside_bore(fixture):
     depth = fixture.nose_length * 0.75
     fixture.move_depth(depth)
-    offset = fixture.design.radial_clearance + 0.0003
+    design = fixture.design
+    at_bore_start = design.insertion_depth - depth + design.chamfer_depth
+    radius = design.nose_radius + (design.nose_tip_radius - design.nose_radius) * at_bore_start / design.nose_length
+    offset = design.bore_radius - radius + 0.0005
     assert offset < fixture.design.bore_radius
     for lateral in np.linspace(0.0, offset, 101)[1:]:
         fixture.pose(depth=depth, lateral=float(lateral))
@@ -344,6 +347,20 @@ def test_offset_collar_cannot_cross_actual_shell_when_tip_center_is_inside_bore(
     )
     assert_no_capping(result)
     assert not result.metrics["entry_valid"]
+
+
+def test_partly_inserted_taper_can_fit_where_a_full_radius_cylinder_cannot(fixture):
+    depth = fixture.nose_length * 0.75
+    fixture.move_depth(depth)
+    offset = fixture.design.radial_clearance + 0.0003
+    assert offset + fixture.design.nose_radius > fixture.design.bore_radius
+    for lateral in np.linspace(0.0, offset, 101)[1:]:
+        fixture.pose(depth=depth, lateral=float(lateral))
+        result = fixture.sample()
+    assert result.metrics["entry_valid"]
+    assert result.metrics["alignment_insertion_credit"] > 0
+    assert result.metrics["object_penetration_m"] == 0
+    assert not result.metrics["seated_once"]
 
 
 def test_nib_envelope_must_fit_when_collar_has_not_reached_mouth(fixture):

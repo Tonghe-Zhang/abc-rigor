@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import xml.etree.ElementTree as ET
 from dataclasses import asdict
 from pathlib import Path
 
@@ -71,6 +72,34 @@ def test_com_feedback_velocity_matches_finite_difference(physics_harness):
     np.testing.assert_allclose((data.xipos[bodies] - old_com) / elapsed, velocities, atol=2e-7, rtol=2e-7)
 
 
+@pytest.mark.parametrize("seed", (None, 0, 3, 7))
+def test_material_probes_stay_inside_tapered_collider_or_nib(physics_harness, seed):
+    design = MarkerCapDesign() if seed is None else sample_design(seed)
+    probes = physics_harness.material_probe_points(design)
+    root = ET.fromstring(make_object_model_xml(design))
+    collider = root.find("./worldbody/body[@name='marker_body']/geom[@name='marker_collar_collision']")
+    mesh = root.find(f"./asset/mesh[@name='{collider.get('mesh')}']")
+    vertices = np.fromstring(mesh.get("vertex"), sep=" ").reshape(-1, 3)
+    faces = np.fromstring(mesh.get("face"), sep=" ", dtype=int).reshape(-1, 3)
+    triangles = vertices[faces]
+    normals = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+    # Repeated axis vertices create zero-area triangles; they define no hull plane.
+    valid = np.linalg.norm(normals, axis=1) > 1e-15
+    normals, origins = normals[valid], triangles[valid, 0]
+    normals /= np.linalg.norm(normals, axis=1)[:, None]
+    inward = np.einsum("ij,ij->i", vertices.mean(axis=0) - origins, normals) > 0
+    normals[inward] *= -1
+    nose_probes = probes[probes[:, 2] >= 0]
+    inside_frustum = np.all(nose_probes @ normals.T - np.einsum("ij,ij->i", origins, normals) <= 1e-11, axis=1)
+    nib_axis_z = np.clip(nose_probes[:, 2], design.nose_length, design.insertion_depth - design.nib_radius)
+    nib_distance = np.sqrt(np.sum(nose_probes[:, :2] ** 2, axis=1) + (nose_probes[:, 2] - nib_axis_z) ** 2)
+    assert np.all(inside_frustum | (nib_distance <= design.nib_radius + 1e-11))
+    base = nose_probes[nose_probes[:, 2] < 0.1 * design.nose_length]
+    end = nose_probes[(nose_probes[:, 2] > 0.9 * design.nose_length) & (nose_probes[:, 2] < design.nose_length)]
+    assert np.linalg.norm(base[:, :2], axis=1).max() > 0.9 * design.nose_radius
+    assert 0.9 * design.nose_tip_radius < np.linalg.norm(end[:, :2], axis=1).max() < design.nose_radius
+
+
 @pytest.mark.parametrize("dt", (0.002, 0.001, 0.0005))
 @pytest.mark.parametrize("force", (5.0, 10.0, 20.0))
 def test_aligned_insertion_under_sustained_bilateral_load(physics_harness, dt, force):
@@ -107,11 +136,20 @@ def test_wrong_approaches_are_physically_blocked(physics_harness, mode):
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="COM-collocated prototype exceeds penetration bounds under skewed or laterally jammed loading.",
+@pytest.mark.parametrize(
+    "tilt,offset",
+    (
+        pytest.param(
+            8.0,
+            0.0,
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="COM-collocated tapered prototype exceeds penetration bounds under skewed loading.",
+            ),
+        ),
+        (0.0, 0.004),
+    ),
 )
-@pytest.mark.parametrize("tilt,offset", ((8.0, 0.0), (0.0, 0.004)))
 def test_off_axis_loading_stays_bounded(physics_harness, tilt, offset):
     case = physics_harness.Case("off_axis_load", force_n=10.0, tilt_deg=tilt, lateral_offset_m=offset)
     summary = physics_harness.run_case(case, keep_trajectory=False)["summary"]
@@ -120,7 +158,7 @@ def test_off_axis_loading_stays_bounded(physics_harness, tilt, offset):
 
 
 @pytest.mark.xfail(
-    strict=True, reason="At 2 ms the COM-collocated 20 N fixture fails after about 0.51 s of continued squeezing."
+    strict=True, reason="At 2 ms the COM-collocated 20 N fixture exceeds bounds during continued squeezing."
 )
 def test_five_second_continued_squeeze_stays_seated(physics_harness):
     summary = physics_harness.run_case(

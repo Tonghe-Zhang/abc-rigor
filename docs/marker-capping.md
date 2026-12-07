@@ -11,11 +11,27 @@ simulated click.
 
 ## Objects and randomization
 
-The cap has 24 convex wall sectors, an entry chamfer and a solid closed end.
-The marker has a round insertion collar and a finite, rounded felt nib. A
+Asset version 2 uses a visibly tapered nose: a 64-sided convex frustum shared
+by the collision and visible geometry, ending in a finite, rounded felt nib.
+Its base radius retains the sampled `nose_radius`; its tip radius is
+`1.15 * nib_radius`, over `insertion_depth - 2 * nib_radius` length.
+There is no enclosing cylindrical nose collider. A
 shoulder stops insertion at the cap mouth, leaving at least 6 mm of clearance
 between the nib and the closed end in sampled products. The nominal clearance
-is 15 mm. Cosmetic labels and the clip do not introduce small collision features.
+is 15 mm.
+
+The cap retains 24 convex wall sectors, an entry chamfer and a solid closed
+end. A 96-segment hollow visual shell smooths its appearance; the collision
+view retains the explicit convex pieces. The visible outer shell follows the
+sector circumradius, and its inner shell follows the inscribed bore. This
+display approximation differs from the collision facets by at most the
+24-gon's radial sagitta (under 0.12 mm for sampled products).
+Small printed lettering, molded seam overlays, the rear plug and clip are
+cosmetic, massless geometry. The clip has **no collider** and supplies no
+physical anti-roll effect. Contact dimensionality remains four; the specified
+rolling-friction coefficient is therefore inactive.
+Cap seams are hollow annular bands with a 0.10 mm surface lift; no cosmetic
+disk crosses the open bore.
 
 | Property | Sampled range |
 |---|---|
@@ -28,15 +44,24 @@ is 15 mm. Cosmetic labels and the clip do not introduce small collision features
 | Wall thickness | 2.5–3.5 mm |
 | Nib radius | 2–3 mm |
 | Sliding friction input | 0.45–0.95 |
-| Appearance | Independent colors, plain/stripe/checker labels, matte/satin/gloss finishes |
+| Appearance | Independent colors, small plain/stripe/micro-grid print accents, matte/satin/gloss finishes |
 | Initial layout | Either starting side, full-circle tabletop heading, bounded separated positions |
 
 Dimensions are sampled together to keep each product physically compatible.
-Mass and inertia follow the geometry. Recompilation applies geometry, dynamics
+Marker and cap total masses, outer dimensions, shoulder position and seated
+nib/end clearance are preserved across the version-2 change. The marker's
+inertia and center of mass are recomputed from the new frustum and its
+volume-proportional mass share; they are not pinned to the cylindrical asset.
+Recompilation applies geometry, dynamics
 and material changes; a JSON replay restores the exact sampled product and
 poses. Robot and station inertias are preserved from the compiled base scene.
 Effective pair friction also depends on the other contacting surface and the
 selected physics profile.
+
+Replay metadata requires `marker_cap_asset_version: 2`; version-1 episodes
+fail explicitly instead of silently acquiring the new shape. The constructor
+fields and seeded dimension sampling remain stable. Existing label-style
+names select small print accents, never a large wrapped checker pattern.
 
 ## Reward
 
@@ -69,7 +94,7 @@ place during the placement event. Task completion requires that placement event.
 
 Alignment is directed: reversing the cap or presenting the rear of the marker
 does not give a correct-axis score. Positive insertion credit requires observed
-outside-to-mouth entry and containment of the inserted collar and nib, not just
+outside-to-mouth entry and containment of the inserted tapered nose and nib, not just
 the position of a tip point. Large unobserved jumps, side-wall passage, closed-end
 approaches and withdrawal invalidate the current entry.
 
@@ -78,6 +103,9 @@ the writing end inside, and a directed angle within 5 degrees. The allowed
 shoulder overlap and signed-contact penetration share the per-product bound
 `min(wall_thickness / 4, radial_clearance / 2)`. The radial containment check is
 separate and uses the inscribed bore.
+The evaluator binds nose dimensions through named base/end sites and
+interpolates the radius of inserted frustum cross sections. Reward weights,
+entry chronology, dwell durations and penetration tolerances are unchanged.
 
 ## Simulation timing and validation
 
@@ -103,11 +131,42 @@ are a different test condition, not a correction to an earlier failure.
 
 No validation to date establishes reliable task completion by a learned policy.
 
-## Measured prototype limits
+Version-2 focused checks pass 57 reward cases, five scene/replay cases and 14
+asset-fidelity cases. They include genuine cone contact, absence of the old
+enclosing-cylinder contact, valid tapered insertion, illegal entry directions,
+mass preservation, exact replay, explicit rejection of version-1 replay and
+visual-only rays through the open bore to the inner end.
+These CPU checks do not constitute sustained-load qualification of version 2.
+
+The frustum-aware physics suite adds four checks that material probes lie within
+the actual compiled nose mesh or rounded nib. Its first version-2 run had 26
+passes, two expected failures and one strict unexpected pass: the 4 mm lateral
+offset now met the existing finite-state, warning and penetration bounds. That
+case is now an ordinary regression test. It does not establish successful
+seating under lateral load. The 8-degree skew and configured 5 s, 20 N squeeze
+still fail their existing bounds. Failure-onset times and overlap magnitudes
+were not remeasured in this suite.
+
+Next qualification work is ordered as follows:
+
+1. Measure actual force transmitted by YAM's coupled gripper fingers; qualify
+   controlled insertion at low load before stronger load and jam tests.
+2. Separate finger/object, table/object and cap/marker contact compliance.
+   Measure all three contact categories during insertion and slow set-down.
+3. Test a real anti-roll clip or flat. The current decorative clip and inactive
+   rolling-friction coefficient do not supply rolling resistance.
+4. Repeat sustained loading, wrong-end and skew tests at 2/1/0.5 ms with equal
+   physical duration, followed by release, randomized resets and actual YAM
+   insertion-and-placement trajectories.
+
+## Measured version-1 prototype limits
 
 The 2026-12-07 native CPU study uses MuJoCo 4.0.1 and the
 `round2_low_friction_v1` profile. It separates a compliant force fixture,
-independent contact-driven fingers, and full YAM scene resets.
+independent contact-driven fingers, and full YAM scene resets. These results
+use the version-1 cylindrical nose and remain historical evidence; they do
+not qualify version 2. Material probes now follow the actual frustum; the
+historical solid-overlap measurements below have not been rerun.
 
 | Case | Result |
 |---|---|
@@ -133,9 +192,9 @@ The physical-finger fixture is also distinct from YAM's single gripper actuator
 and equality-coupled fingers; actual transmitted force is about 5.23 N in its
 seated case.
 
-Focused validation has 56 reward tests and four scene tests passing. The
-physics suite has 22 passes and three strict expected failures documenting skew,
-lateral jamming and sustained 20 N loading. These remain unresolved defects.
+Version-1 focused validation had 56 reward tests and four scene tests passing. Its
+physics suite had 22 passes and three strict expected failures documenting skew,
+lateral jamming and sustained 20 N loading. Version-2 results are recorded above.
 The task is not admitted to a training mixture. Sustained/off-axis contacts,
 finger/table compliance, cap rolling, actual YAM manipulation, and reliable
 capped table placement remain qualification work.

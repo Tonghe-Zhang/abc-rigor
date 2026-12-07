@@ -28,13 +28,14 @@ class MarkerCapEvaluator:
         self._sites = {
             name: model.site(name).id for name in ("marker_tip", "marker_shoulder", "cap_mouth", "cap_inner_end")
         }
-        self._nose = float(model.geom("marker_collar_collision").size[0])
+        self._nose = float(model.site("marker_nose_base").size[0])
+        self._nose_tip = float(model.site("marker_nose_end").size[0])
         self._nib = float(model.geom("marker_nib_collision").size[0])
         self._bore = float(model.site("cap_mouth").size[0])
         self._depth = float(model.site("marker_tip").pos[2])
         self._cavity = float(model.site("cap_inner_end").pos[2])
-        self._collar_length = float(2 * model.geom("marker_collar_collision").size[1])
-        if not 0 < self._nib < self._nose < self._bore or self._cavity <= self._depth:
+        self._collar_length = float(model.site("marker_nose_end").pos[2])
+        if not 0 < self._nib < self._nose_tip < self._nose < self._bore or self._cavity <= self._depth:
             raise ValueError("Marker-cap geometry requires a compatible bore and positive nib end clearance.")
         wall_thickness = float(2 * model.geom("cap_blind_end").size[1])
         self.penetration_tolerance_m = min(wall_thickness / 4, (self._bore - self._nose) / 2)
@@ -117,15 +118,26 @@ class MarkerCapEvaluator:
         return bool(dual), robot_touch, table_load, penetration
 
     def _inserted_envelope(self, shoulder, axis):
-        """Conservatively enclose only collar/nib portions reaching the cavity."""
+        """Enclose the inserted frustum cross sections and rounded nib."""
         cosine = float(axis[2])
         if cosine <= 0:
             return False, float(np.linalg.norm(shoulder[:2]))
         radial_error = 0.0
-        for start, end, radius, axial_radius in (
-            (0.0, self._collar_length, self._nose, self._nose * np.sqrt(max(0.0, 1 - cosine**2))),
-            (self._collar_length, self._depth - self._nib, self._nib, self._nib),
-        ):
+        sine = np.sqrt(max(0.0, 1 - cosine**2))
+        slope = (self._nose_tip - self._nose) / self._collar_length
+        axial_slope = cosine + slope * sine
+        if axial_slope <= 0:
+            return False, float(np.linalg.norm(shoulder[:2]))
+        low = max(0.0, (-shoulder[2] - self._nose * sine) / axial_slope)
+        if low <= self._collar_length:
+            coordinates = np.array([low, self._collar_length])
+            radii = self._nose + slope * coordinates
+            points = shoulder + coordinates[:, None] * axis
+            errors = np.linalg.norm(points[:, :2], axis=1)
+            radial_error = float(errors.max())
+            if np.any(errors + radii > self._bore + 0.00005) or np.any(points[:, 2] + radii * sine > self._cavity):
+                return False, radial_error
+        for start, end, radius, axial_radius in ((self._collar_length, self._depth - self._nib, self._nib, self._nib),):
             low = max(start, (-axial_radius - shoulder[2]) / cosine)
             if low > end:
                 continue
