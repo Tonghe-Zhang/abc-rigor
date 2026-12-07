@@ -32,7 +32,7 @@ class MarkerCapDesign:
     marker_color: tuple[float, float, float] = (0.10, 0.35, 0.68)
     cap_color: tuple[float, float, float] = (0.16, 0.18, 0.22)
     label_color: tuple[float, float, float] = (0.91, 0.90, 0.84)
-    label_style: str = "checker"
+    label_style: str = "plain"
     label_repeat: int = 7
     surface_finish: str = "satin"
 
@@ -52,6 +52,14 @@ class MarkerCapDesign:
     def nib_end_clearance(self) -> float:
         return self.cavity_depth - self.insertion_depth
 
+    @property
+    def nose_length(self) -> float:
+        return self.insertion_depth - 2 * self.nib_radius
+
+    @property
+    def nose_tip_radius(self) -> float:
+        return 1.15 * self.nib_radius
+
     def validate(self) -> None:
         scalars = [
             self.marker_length,
@@ -70,7 +78,7 @@ class MarkerCapDesign:
         ]
         if not np.isfinite(scalars).all() or min(scalars) <= 0:
             raise ValueError("Marker/cap dimensions, mass and friction must be finite and positive.")
-        if not 0 < self.nib_radius < self.nose_radius < self.barrel_radius:
+        if not 0 < self.nib_radius < self.nose_tip_radius < self.nose_radius < self.barrel_radius:
             raise ValueError("The rounded nib, collar and barrel must have increasing radii.")
         shoulder_radius = self.barrel_radius * (cos(pi / self.barrel_sides) if self.barrel_sides else 1)
         if shoulder_radius <= self.bore_radius + self.chamfer_width:
@@ -98,6 +106,10 @@ class MarkerCapDesign:
             "cavity_depth": self.cavity_depth,
             "cap_outer_radius": self.cap_outer_radius,
             "nib_end_clearance": self.nib_end_clearance,
+            "nose_length": self.nose_length,
+            "nose_tip_radius": self.nose_tip_radius,
+            "asset_version": 2,
+            "clip_collision": False,
             "axis": [0, 0, 1],
             "marker_body": "marker_body",
             "cap_body": "marker_cap",
@@ -168,6 +180,100 @@ def _sector_vertices(design: MarkerCapDesign, index: int, count: int) -> list[tu
     return vertices
 
 
+def _profile_mesh(name: str, profile: list[tuple[float, float]], *, count: int = 96) -> ET.Element:
+    """Revolve a closed radius/z outline into an explicitly triangulated mesh."""
+    vertices = [
+        (radius * cos(2 * pi * i / count), radius * sin(2 * pi * i / count), z)
+        for radius, z in profile
+        for i in range(count)
+    ]
+    faces = []
+    for row in range(len(profile)):
+        following = (row + 1) % len(profile)
+        for i in range(count):
+            j = (i + 1) % count
+            a, b, c, d = row * count + i, row * count + j, following * count + j, following * count + i
+            if profile[row][0] > 0:
+                faces.append((a, b, c))
+            if profile[following][0] > 0:
+                faces.append((a, c, d))
+    return ET.Element(
+        "mesh",
+        name=name,
+        vertex=_numbers(x for vertex in vertices for x in vertex),
+        face=" ".join(str(x) for face in faces for x in face),
+        smoothnormal="true",
+    )
+
+
+def _label_meshes(design: MarkerCapDesign, barrel_length: float) -> list[ET.Element]:
+    """Print a restrained curved panel and lettering directly on the barrel."""
+    glyphs = {
+        "A": ("01110", "10001", "10001", "11111", "10001", "10001", "10001"),
+        "E": ("11111", "10000", "10000", "11110", "10000", "10000", "11111"),
+        "F": ("11111", "10000", "10000", "11110", "10000", "10000", "10000"),
+        "I": ("111", "010", "010", "010", "010", "010", "111"),
+        "K": ("10001", "10010", "10100", "11000", "10100", "10010", "10001"),
+        "M": ("10001", "11011", "10101", "10101", "10001", "10001", "10001"),
+        "N": ("10001", "11001", "11001", "10101", "10011", "10011", "10001"),
+        "R": ("11110", "10001", "10001", "11110", "10100", "10010", "10001"),
+    }
+    center_z = -barrel_length * 0.56
+
+    def surface(u, v, lift):
+        angle = pi + v / design.barrel_radius
+        radius = design.barrel_radius
+        if design.barrel_sides:
+            step = 2 * pi / design.barrel_sides
+            midpoint = (np.floor(angle / step) + 0.5) * step
+            radius *= cos(pi / design.barrel_sides) / cos(angle - midpoint)
+        return ((radius + lift) * cos(angle), (radius + lift) * sin(angle), center_z + u)
+
+    def mesh(name, rectangles, lift):
+        vertices, faces = [], []
+        for u, v, width, height in rectangles:
+            index = len(vertices)
+            vertices.extend(
+                surface(x, y, lift) for x, y in ((u, v), (u + width, v), (u + width, v + height), (u, v + height))
+            )
+            faces.extend(((index, index + 2, index + 1), (index, index + 3, index + 2)))
+        return ET.Element(
+            "mesh",
+            name=name,
+            vertex=_numbers(x for vertex in vertices for x in vertex),
+            face=" ".join(str(x) for face in faces for x in face),
+            smoothnormal="true",
+        )
+
+    # Small circumferential strips keep the paper panel on round and faceted barrels.
+    half_width, half_height = barrel_length * 0.26, design.barrel_radius * 0.62
+    panel = [
+        (-half_width, v, 2 * half_width, 2 * half_height / 48)
+        for v in np.linspace(-half_height, half_height, 48, endpoint=False)
+    ]
+    ink = []
+    for word, pixel, v in (("MARKER", 0.00135, -0.0039), ("FINE", 0.00065, 0.0018)):
+        total = sum(len(glyphs[letter][0]) + 1 for letter in word) - 1
+        u = -total * pixel / 2
+        for letter in word:
+            bitmap = glyphs[letter]
+            for row, line in enumerate(bitmap):
+                for column, bit in enumerate(line):
+                    if bit == "1":
+                        ink.append((u + column * pixel, v + row * pixel * 0.5, pixel * 0.86, pixel * 0.43))
+            u += (len(bitmap[0]) + 1) * pixel
+    # The old style names now select small print accents, never a wrapped checkerboard.
+    accent_v = half_height - 0.001
+    for index in range(design.label_repeat):
+        u = -0.008 + index * 0.016 / design.label_repeat
+        ink.append((u, accent_v, 0.00035, 0.0005))
+        if design.label_style == "stripe":
+            ink.append((u + 0.00045, accent_v, 0.00015, 0.0005))
+        elif design.label_style == "checker":
+            ink.append((u + 0.00045, accent_v - 0.0004, 0.00035, 0.0003))
+    return [mesh("marker_label_panel_mesh", panel, 0.000025), mesh("marker_label_ink_mesh", ink, 0.000055)]
+
+
 def build_marker_cap(design: MarkerCapDesign) -> tuple[list[ET.Element], list[ET.Element]]:
     """Return self-contained materials, convex collision meshes and free bodies."""
     design.validate()
@@ -181,26 +287,16 @@ def build_marker_cap(design: MarkerCapDesign) -> tuple[list[ET.Element], list[ET
         )
     assets.append(
         ET.Element(
-            "texture",
-            name="marker_label_texture",
-            type="2d",
-            builtin="flat" if design.label_style == "plain" else "checker",
-            width="64",
-            height="1" if design.label_style == "stripe" else "64",
-            rgb1=_numbers(design.label_color),
-            rgb2="0.18 0.19 0.20",
-        )
-    )
-    assets.append(
-        ET.Element(
             "material",
             name="marker_label_material",
-            texture="marker_label_texture",
-            texrepeat=f"{design.label_repeat} 1",
-            rgba="1 1 1 1",
-            shininess=str(shininess),
-            specular=str(specular),
+            rgba=_numbers((*design.label_color, 1)),
+            shininess="0.05",
+            specular="0.1",
         )
+    )
+    assets.append(ET.Element("material", name="marker_print_material", rgba="0.10 0.11 0.13 1", shininess="0"))
+    assets.append(
+        ET.Element("material", name="marker_nose_material", rgba="0.17 0.18 0.20 1", shininess="0.35", specular="0.35")
     )
     marker = ET.Element("body", name="marker_body", pos="0.60 -0.13 0.764", quat="0.707106781187 0 0.707106781187 0")
     cap = ET.Element("body", name="marker_cap", pos="0.56 0.13 0.766", quat="0.707106781187 0 0.707106781187 0")
@@ -216,9 +312,14 @@ def build_marker_cap(design: MarkerCapDesign) -> tuple[list[ET.Element], list[ET
         "solimp": "0.95 0.99 0.0005",
     }
     barrel_length = design.marker_length - design.insertion_depth
-    collar_length = design.insertion_depth - 2 * design.nib_radius
+    collar_length = design.nose_length
     barrel_volume = pi * design.barrel_radius**2 * barrel_length
-    collar_volume = pi * design.nose_radius**2 * collar_length
+    collar_volume = (
+        pi
+        * collar_length
+        * (design.nose_radius**2 + design.nose_radius * design.nose_tip_radius + design.nose_tip_radius**2)
+        / 3
+    )
     nib_volume = 7 * pi * design.nib_radius**3 / 3
     volume = barrel_volume + collar_volume + nib_volume
     barrel = dict(
@@ -246,15 +347,21 @@ def build_marker_cap(design: MarkerCapDesign) -> tuple[list[ET.Element], list[ET
         ET.SubElement(
             marker, "geom", type="cylinder", size=_numbers((design.barrel_radius, barrel_length / 2)), **barrel
         )
+    assets.append(
+        _profile_mesh(
+            "marker_nose_mesh",
+            [(0, 0), (design.nose_radius, 0), (design.nose_tip_radius, collar_length), (0, collar_length)],
+            count=64,
+        )
+    )
     ET.SubElement(
         marker,
         "geom",
         name="marker_collar_collision",
-        type="cylinder",
-        pos=_numbers((0, 0, collar_length / 2)),
-        size=_numbers((design.nose_radius, collar_length / 2)),
+        type="mesh",
+        mesh="marker_nose_mesh",
         mass=str(design.marker_mass * collar_volume / volume),
-        rgba="0.20 0.21 0.22 1",
+        material="marker_nose_material",
         **common,
     )
     ET.SubElement(
@@ -268,21 +375,30 @@ def build_marker_cap(design: MarkerCapDesign) -> tuple[list[ET.Element], list[ET
         rgba="0.05 0.05 0.06 1",
         **common,
     )
-    ET.SubElement(
-        marker,
-        "geom",
-        name="marker_label_visual",
-        type="cylinder",
-        pos=_numbers((0, 0, -barrel_length * 0.58)),
-        size=_numbers((design.barrel_radius * 1.003, barrel_length * 0.18)),
-        contype="0",
-        conaffinity="0",
-        mass="0",
-        group="2",
-        material="marker_label_material",
-    )
+    assets.extend(_label_meshes(design, barrel_length))
+    for name, mesh, material in (
+        ("marker_label_visual", "marker_label_panel_mesh", "marker_label_material"),
+        ("marker_label_ink_visual", "marker_label_ink_mesh", "marker_print_material"),
+    ):
+        ET.SubElement(
+            marker,
+            "geom",
+            name=name,
+            type="mesh",
+            mesh=mesh,
+            contype="0",
+            conaffinity="0",
+            mass="0",
+            group="2",
+            material=material,
+        )
     for name, z in [("marker_tip", design.insertion_depth), ("marker_shoulder", 0), ("marker_rear", -barrel_length)]:
         ET.SubElement(marker, "site", name=name, pos=_numbers((0, 0, z)), size="0.0006", rgba="0 0 0 0", group="5")
+    for name, z, radius in (
+        ("marker_nose_base", 0, design.nose_radius),
+        ("marker_nose_end", collar_length, design.nose_tip_radius),
+    ):
+        ET.SubElement(marker, "site", name=name, pos=_numbers((0, 0, z)), size=str(radius), rgba="0 0 0 0", group="5")
     count = 24
     for i in range(count):
         name = f"cap_wall_{i:02d}"
@@ -317,13 +433,115 @@ def build_marker_cap(design: MarkerCapDesign) -> tuple[list[ET.Element], list[ET
         ET.SubElement(cap, "site", name=name, pos=_numbers((0, 0, z)), size=str(size), rgba="0 0 0 0", group="5")
     for body in (marker, cap):
         for collider in list(body.findall("geom")):
-            if collider.get("group") == "3":
+            if collider.get("group") == "3" and body is marker:
                 visual = ET.SubElement(body, "geom", **dict(collider.attrib))
                 visual.set("name", collider.get("name") + "_visual")
                 visual.set("group", "2")
                 visual.set("contype", "0")
                 visual.set("conaffinity", "0")
                 visual.set("mass", "0")
+    outer = design.cap_outer_radius / cos(pi / count)
+    assets.append(
+        _profile_mesh(
+            "cap_shell_visual_mesh",
+            list(
+                reversed(
+                    [
+                        (design.bore_radius + design.chamfer_width, 0),
+                        (design.bore_radius, design.chamfer_depth),
+                        (design.bore_radius, design.cavity_depth),
+                        (0, design.cavity_depth),
+                        (0, design.cap_length),
+                        (outer, design.cap_length),
+                        (outer, 0),
+                    ]
+                )
+            ),
+        )
+    )
+    ET.SubElement(
+        cap,
+        "geom",
+        name="cap_shell_visual",
+        type="mesh",
+        mesh="cap_shell_visual_mesh",
+        contype="0",
+        conaffinity="0",
+        mass="0",
+        group="2",
+        material="marker_cap",
+    )
+    # Thin molded seam overlays carry no contact or inertial contribution.
+    for name, body, radius, z, material in (
+        ("marker_shoulder_seam", marker, design.barrel_radius, -0.0011, "marker_nose_material"),
+        ("marker_rear_seam", marker, design.barrel_radius, -barrel_length + 0.0042, "marker_nose_material"),
+        ("cap_rim_seam", cap, outer, 0.0014, "marker_nose_material"),
+        ("cap_end_seam", cap, outer, design.cap_length - 0.002, "marker_nose_material"),
+    ):
+        if body is cap:
+            assets.append(
+                _profile_mesh(
+                    name + "_mesh",
+                    [
+                        (radius - 0.0001, z - 0.00025),
+                        (radius + 0.0001, z - 0.00025),
+                        (radius + 0.0001, z + 0.00025),
+                        (radius - 0.0001, z + 0.00025),
+                    ],
+                )
+            )
+            ET.SubElement(
+                body,
+                "geom",
+                name=name + "_visual",
+                type="mesh",
+                mesh=name + "_mesh",
+                contype="0",
+                conaffinity="0",
+                mass="0",
+                group="2",
+                material=material,
+            )
+        elif design.barrel_sides:
+            # Match the polygon's actual cross section for a flush printed seam.
+            vertices = [
+                (
+                    (radius + 0.0001) * cos(2 * pi * i / design.barrel_sides),
+                    (radius + 0.0001) * sin(2 * pi * i / design.barrel_sides),
+                    depth,
+                )
+                for depth in (z - 0.00025, z + 0.00025)
+                for i in range(design.barrel_sides)
+            ]
+            assets.append(
+                ET.Element("mesh", name=name + "_mesh", vertex=_numbers(x for vertex in vertices for x in vertex))
+            )
+            ET.SubElement(
+                body,
+                "geom",
+                name=name + "_visual",
+                type="mesh",
+                mesh=name + "_mesh",
+                contype="0",
+                conaffinity="0",
+                mass="0",
+                group="2",
+                material=material,
+            )
+        else:
+            ET.SubElement(
+                body,
+                "geom",
+                name=name + "_visual",
+                type="cylinder",
+                pos=_numbers((0, 0, z)),
+                size=_numbers((radius + 0.0001, 0.00025)),
+                contype="0",
+                conaffinity="0",
+                mass="0",
+                group="2",
+                material=material,
+            )
     ET.SubElement(
         marker,
         "geom",

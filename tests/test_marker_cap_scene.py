@@ -102,6 +102,15 @@ def test_json_replay_restores_geometry_dynamics_and_object_poses(env):
     assert env._last_randomization.to_dict() == saved
 
 
+def test_old_cylindrical_asset_replay_is_rejected(env):
+    env.reset(seed=3)
+    saved = json.loads(json.dumps(env._last_randomization.to_dict()))
+    assert saved["metadata"]["marker_cap_asset_version"] == 2
+    saved["metadata"]["marker_cap_asset_version"] = 1
+    with pytest.raises(ValueError, match="requires asset version 2"):
+        env._task_randomizer.apply(env.model, env.data, RandomizationState.from_dict(saved))
+
+
 def test_small_object_inertias_preserve_the_existing_robot(env):
     env.reset(seed=5)
     station_path = Path(abc_sim.__file__).parent / "models/yam_bimanual_empty.xml"

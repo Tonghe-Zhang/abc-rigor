@@ -29,7 +29,9 @@ class MarkerCapRandomizer(SceneRandomizer):
         asset, world = root.find("asset"), root.find("worldbody")
         for parent in (asset, world):
             for element in list(parent):
-                if element.get("name", "").startswith(("marker_", "cap_wall_", "cap_blind_")):
+                if element.get("name", "").startswith(
+                    ("marker_", "cap_wall_", "cap_blind_", "cap_shell_", "cap_rim_seam_", "cap_end_seam_")
+                ):
                     parent.remove(element)
         assets, bodies = build_marker_cap(design)
         asset.extend(assets)
@@ -111,15 +113,15 @@ class MarkerCapRandomizer(SceneRandomizer):
                     metadata={
                         "marker_cap_design": asdict(design),
                         "product_seed": product_seed,
-                        "marker_cap_asset_version": 1,
+                        "marker_cap_asset_version": 2,
                         "marker_start_side": "negative_y" if side < 0 else "positive_y",
                     },
                 )
         self._raise_sampling_failure(seed)
 
     def _validate_scene(self, model, state):
-        if state.metadata["marker_cap_asset_version"] != 1:
-            raise ValueError("Unknown marker-cap asset version.")
+        if state.metadata["marker_cap_asset_version"] != 2:
+            raise ValueError("Marker-cap replay requires asset version 2 (tapered nose); older assets are unsupported.")
         design_from_metadata(state.metadata["marker_cap_design"])
         if state.scale_states or set(state.object_states) != {"marker_joint", "cap_joint"}:
             raise ValueError("Marker-cap replay requires exactly two free-body poses and no scales.")
