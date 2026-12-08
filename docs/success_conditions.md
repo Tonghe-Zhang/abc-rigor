@@ -1,5 +1,10 @@
 # Revised success conditions
 
+- **Marker capping (`rl_cap_marker`):** retain the best jointly valid approach
+  or insertion score, with chronological directed mouth entry required for
+  insertion credit. Confirmed seating and current released table placement
+  remain separate milestones. See [Marker capping reward](marker-capping-reward.md)
+  for the 0.1 / 0.8 / 0.1 components, bounds and diagnostics.
 - **Ball tray (default):** prompt `keep the ball balanced on the tray for 10
   to 15 seconds, then gently place the tray on the table`. The hold runs while
   the tray is at least 5 cm above its initial height, the ball is in the

@@ -92,13 +92,13 @@ class MarkerCapRandomizer(SceneRandomizer):
                 "marker_joint": self._pose(
                     rng,
                     side * rng.uniform(0.14, 0.30),
-                    table_height + design.barrel_radius + 0.002,
+                    table_height + design.barrel_radius + 0.00025,
                     design.insertion_depth - design.marker_length / 2,
                 ),
                 "cap_joint": self._pose(
                     rng,
                     -side * rng.uniform(0.14, 0.30),
-                    table_height + design.cap_outer_radius / np.cos(np.pi / 24) + 0.002,
+                    table_height + design.cap_outer_radius / np.cos(np.pi / 24) + 0.00025,
                     design.cap_length / 2,
                 ),
             }
