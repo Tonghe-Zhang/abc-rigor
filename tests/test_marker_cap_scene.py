@@ -27,6 +27,8 @@ def env():
 
 def test_task_dispatch_and_physics_observer_use_real_scene(env):
     env.reset(seed=3)
+    assert env.model.opt.cone == mujoco.mjtCone.mjCONE_ELLIPTIC
+    assert env.model.opt.impratio == 10
     assert get_task_spec("rl_cap_marker").env_task == "marker_cap"
     assert isinstance(env._task_evaluator, PhysicsObservedTaskEvaluator)
     assert env._task_evaluator.evaluation_interval_steps == 1
@@ -46,7 +48,23 @@ def test_seeded_products_are_visible_and_have_distinct_contact_geometry(env):
     styles, finishes, sides, headings = set(), set(), set(), []
     for seed in range(20):
         env.reset(seed=seed)
+        assert env.model.opt.cone == mujoco.mjtCone.mjCONE_ELLIPTIC
+        assert env.model.opt.impratio == 10
         metadata = env._last_randomization.metadata
+        design = metadata["marker_cap_design"]
+        for name, height, radius in (
+            (
+                "cap_profile_mouth",
+                0,
+                design["nose_radius"] + design["radial_clearance"] + design["chamfer_width"],
+            ),
+            ("cap_profile_bore", design["chamfer_depth"], design["nose_radius"] + design["radial_clearance"]),
+        ):
+            site = env.model.site(name)
+            np.testing.assert_allclose(site.pos, [0, 0, height], atol=1e-12)
+            assert site.size[0] == pytest.approx(radius)
+            assert site.rgba[3] == 0
+            assert site.group == 5
         products.add(json.dumps(metadata, sort_keys=True))
         styles.add(metadata["marker_cap_design"]["label_style"])
         finishes.add(metadata["marker_cap_design"]["surface_finish"])

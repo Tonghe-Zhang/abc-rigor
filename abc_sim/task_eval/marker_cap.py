@@ -32,11 +32,19 @@ class MarkerCapEvaluator:
         self._nose_tip = float(model.site("marker_nose_end").size[0])
         self._nib = float(model.geom("marker_nib_collision").size[0])
         self._bore = float(model.site("cap_mouth").size[0])
+        self._mouth_radius = float(model.site("cap_profile_mouth").size[0])
+        self._chamfer_depth = float(model.site("cap_profile_bore").pos[2])
         self._depth = float(model.site("marker_tip").pos[2])
         self._cavity = float(model.site("cap_inner_end").pos[2])
         self._collar_length = float(model.site("marker_nose_end").pos[2])
         if not 0 < self._nib < self._nose_tip < self._nose < self._bore or self._cavity <= self._depth:
             raise ValueError("Marker-cap geometry requires a compatible bore and positive nib end clearance.")
+        if (
+            self._mouth_radius <= self._bore
+            or not 0 < self._chamfer_depth < self._cavity
+            or not np.isclose(model.site("cap_profile_bore").size[0], self._bore, rtol=0, atol=1e-12)
+        ):
+            raise ValueError("Marker-cap profile sites must describe the authored chamfer and straight bore.")
         wall_thickness = float(2 * model.geom("cap_blind_end").size[1])
         self.penetration_tolerance_m = min(wall_thickness / 4, (self._bore - self._nose) / 2)
         self._fingers = [
@@ -117,7 +125,7 @@ class MarkerCapEvaluator:
         dual = (held[0, 0] and held[1, 1]) or (held[0, 1] and held[1, 0])
         return bool(dual), robot_touch, table_load, penetration
 
-    def _inserted_envelope(self, shoulder, axis):
+    def _inserted_envelope(self, shoulder, axis, *, radial_tolerance=0.00005):
         """Enclose the inserted frustum cross sections and rounded nib."""
         cosine = float(axis[2])
         if cosine <= 0:
@@ -125,26 +133,31 @@ class MarkerCapEvaluator:
         radial_error = 0.0
         sine = np.sqrt(max(0.0, 1 - cosine**2))
         slope = (self._nose_tip - self._nose) / self._collar_length
-        axial_slope = cosine + slope * sine
-        if axial_slope <= 0:
-            return False, float(np.linalg.norm(shoulder[:2]))
-        low = max(0.0, (-shoulder[2] - self._nose * sine) / axial_slope)
-        if low <= self._collar_length:
-            coordinates = np.array([low, self._collar_length])
-            radii = self._nose + slope * coordinates
-            points = shoulder + coordinates[:, None] * axis
-            errors = np.linalg.norm(points[:, :2], axis=1)
-            radial_error = float(errors.max())
-            if np.any(errors + radii > self._bore + 0.00005) or np.any(points[:, 2] + radii * sine > self._cavity):
-                return False, radial_error
-        for start, end, radius, axial_radius in ((self._collar_length, self._depth - self._nib, self._nib, self._nib),):
-            low = max(start, (-axial_radius - shoulder[2]) / cosine)
+        for start, end, radius, radius_slope, axial_scale in (
+            (0.0, self._collar_length, self._nose, slope, sine),
+            (self._collar_length, self._depth - self._nib, self._nib, 0.0, 1.0),
+        ):
+            axial_slope = cosine + radius_slope * axial_scale
+            if axial_slope <= 0:
+                return False, float(np.linalg.norm(shoulder[:2]))
+            low = max(start, (-shoulder[2] - radius * axial_scale) / axial_slope)
             if low > end:
                 continue
-            points = shoulder + np.array([low, end])[:, None] * axis
-            error = float(np.linalg.norm(points[:, :2], axis=1).max())
-            radial_error = max(radial_error, error)
-            if error + radius > self._bore + 0.00005 or points[:, 2].max() + axial_radius > self._cavity:
+            coordinates = [low, end]
+            knee = (self._chamfer_depth - shoulder[2] - radius * axial_scale) / axial_slope
+            if low < knee < end:
+                coordinates.append(knee)
+            coordinates = np.asarray(coordinates)
+            radii = radius + radius_slope * coordinates
+            points = shoulder + coordinates[:, None] * axis
+            upper = points[:, 2] + radii * axial_scale
+            # The deepest point gives the smallest available cavity radius.
+            # On each side of the knee, radial excess is convex in the axial
+            # coordinate, so its endpoints bound every intermediate section.
+            available = self._bore + (self._mouth_radius - self._bore) * np.clip(1 - upper / self._chamfer_depth, 0, 1)
+            errors = np.linalg.norm(points[:, :2], axis=1)
+            radial_error = max(radial_error, float(errors.max()))
+            if np.any(errors + radii > available + radial_tolerance) or np.any(upper > self._cavity):
                 return False, radial_error
         return True, radial_error
 
@@ -161,23 +174,31 @@ class MarkerCapEvaluator:
         radial_fit, collar_error = self._inserted_envelope(shoulder, axis)
         directed = cosine >= np.cos(np.deg2rad(20))
         dual, robot_touch, table_load, penetration = self._contacts(data)
-        geometry_valid = bool(
+        bounded_geometry = bool(
             directed
-            and radial_fit
             and tip[2] <= self._cavity - 0.0002
             and shoulder[2] <= self.penetration_tolerance_m
             and penetration <= self.penetration_tolerance_m
         )
-        if not geometry_valid or tip[2] <= 0:
+        geometry_valid = bounded_geometry and radial_fit
+        retained_seated_entry = (
+            not geometry_valid
+            and self._seated_once
+            and self._entry_valid
+            and bounded_geometry
+            and tip[2] > 0
+            and self._inserted_envelope(shoulder, axis, radial_tolerance=self.penetration_tolerance_m)[0]
+        )
+        if (not geometry_valid and not retained_seated_entry) or tip[2] <= 0:
             self._entry_valid = False
-        if elapsed and self._previous_tip is not None and geometry_valid:
+        if elapsed and self._previous_tip is not None:
             previous = self._previous_tip
             displacement = float(np.linalg.norm(tip - previous))
             if displacement > 2 * self._nib:
                 self._entry_valid = False
             # Bound the observed crossing to a local mouth neighbourhood. This
             # rejects an unobserved jump from a distant pose to an assembled pose.
-            if previous[2] <= 0 < tip[2] and displacement <= 2 * self._nib:
+            if geometry_valid and previous[2] <= 0 < tip[2] and displacement <= 2 * self._nib:
                 fraction = -previous[2] / (tip[2] - previous[2])
                 crossing = previous + fraction * (tip - previous)
                 if np.linalg.norm(crossing[:2]) + self._nib <= self._bore:

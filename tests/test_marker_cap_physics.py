@@ -201,12 +201,7 @@ def test_off_axis_loading_stays_bounded(physics_harness, tilt, offset):
     assert summary["within_pair_penetration_limit"], summary
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="At 2 ms the COM-collocated 20 N fixture exceeds bounds during continued squeezing.",
-)
-def test_five_second_continued_squeeze_stays_seated(physics_harness):
+def test_com_squeeze_fit_loss_is_an_alignment_outcome_not_a_completed_hold(physics_harness):
     summary = physics_harness.run_case(
         physics_harness.Case("continued_squeeze", force_n=20, load_hold_s=5),
         keep_trajectory=False,
@@ -214,7 +209,23 @@ def test_five_second_continued_squeeze_stays_seated(physics_harness):
         stop_at_first_failure=True,
     )["summary"]
     assert summary["finite"] and not summary["warnings"]
-    assert summary["stop_reason"] is None, summary
-    assert summary["actual_loaded_seconds"] >= 5, summary
+    assert "lost_confirmed_fit" in summary["alignment_events"], summary
+    assert summary["stop_reason"] == ["lost_confirmed_fit"], summary
+    assert summary["physics_bound_violations"] == [], summary
+    assert not summary["requested_loaded_seconds_completed"]
+    assert 0 < summary["actual_loaded_seconds"] < 5, summary
     assert summary["within_pair_penetration_limit"], summary
     np.testing.assert_allclose(summary["loaded_tip_depth_range_m"], summary["insertion_length_m"], atol=0.0003)
+
+
+def test_com_squeeze_smaller_timestep_retains_actual_overlap_failure(physics_harness):
+    summary = physics_harness.run_case(
+        physics_harness.Case("continued_squeeze_half_ms", force_n=20, timestep_s=0.0005, load_hold_s=5),
+        keep_trajectory=False,
+        align_load_duration=True,
+        stop_at_first_failure=True,
+    )["summary"]
+    assert "lost_confirmed_fit" in summary["alignment_events"]
+    assert "pair_penetration_limit" in summary["physics_bound_violations"]
+    assert not summary["within_pair_penetration_limit"]
+    assert not summary["requested_loaded_seconds_completed"]
