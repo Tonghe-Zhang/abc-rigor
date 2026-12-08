@@ -21,6 +21,7 @@ from abc_sim.task_eval.interrupted import (
     InterruptedRelativeEvaluator,
 )
 from abc_sim.task_eval.lego_blocks import LegoBlocksSortingEvaluator
+from abc_sim.task_eval.marker_cap import MarkerCapEvaluator
 from abc_sim.task_eval.marker_drawer import MarkerDrawerEvaluator
 from abc_sim.task_eval.mug_tree import MugOnRackEvaluator
 from abc_sim.task_eval.mug_tree_v2 import MugOnRackV2Evaluator
@@ -48,6 +49,7 @@ TaskEvaluatorFactory: TypeAlias = type[TaskEvaluator]
 
 
 _TASK_EVALUATORS: dict[str, TaskEvaluatorFactory] = {
+    "marker_cap": MarkerCapEvaluator,
     "shell_game": ShellGameEvaluator,
     "sticky_note_instruction": StickyNoteEvaluator,
     "marker_drawer": MarkerDrawerEvaluator,
