@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -571,7 +572,8 @@ def test_reset_clears_all_earned_credit_and_insertion_history(fixture):
     assert result.metrics["grasp_credit"] == 0
     assert result.metrics["placement_credit"] == 0
     assert result.metrics["alignment_insertion_credit"] < 0.2
-    assert result.metrics["reward_events"] == []
+    assert result.metrics["reward_events"] == {}
+    assert result.metrics["reward_event_log"] == ()
     assert not result.metrics["task_terminated"]
 
 
@@ -794,3 +796,43 @@ def test_default_seating_and_placement_dwell_are_three_tenths_of_a_second():
     fixture.table_pose()
     assert not fixture.sample(0.25).scalar_success()
     assert fixture.sample(0.06).scalar_success()
+
+
+@pytest.mark.parametrize(
+    ("stage", "event_names"),
+    [
+        ("reset", []),
+        ("grasp", ["distinct_arm_grasp"]),
+        ("placed", ["distinct_arm_grasp", "confirmed_seat", "capped_table_placement"]),
+    ],
+)
+def test_reward_diagnostics_preserve_version_and_all_events_after_info_conversion(stage, event_names):
+    fixture = MarkerCapFixture()
+    result = fixture.sample()
+    if stage != "reset":
+        result = fixture.earn_grasp()
+    if stage == "placed":
+        fixture.seat()
+        fixture.table_pose()
+        result = fixture.sample(fixture.placement_dwell_s + 2 * fixture.dt)
+    raw = result.metrics
+    assert raw["reward_version"] == "marker-cap-chamfer-continuity-v1"
+    assert raw["reward_events_version"] == 2
+    assert raw["reward_event_log_version"] == 1
+    assert isinstance(raw["reward_events"], dict)
+    assert isinstance(raw["reward_event_log"], tuple)
+    assert [event["event"] for event in raw["reward_event_log"]] == event_names
+    assert list(raw["reward_events"]) == event_names
+    assert raw["reward_events"] == {event["event"]: event["time_s"] for event in raw["reward_event_log"]}
+    times = list(raw["reward_events"].values())
+    assert all(type(value) is float and np.isfinite(value) and value > 0 for value in times)
+    assert all(first < second for first, second in zip(times, times[1:]))
+    for squeeze in (False, True):
+        info = result.to_info(squeeze=squeeze)
+        assert info["reward_version"] == raw["reward_version"]
+        assert info["reward_events"] == raw["reward_events"]
+        assert isinstance(info["reward_event_log"], list)
+        assert info["reward_event_log"] == list(raw["reward_event_log"])
+        encoded = json.loads(json.dumps(info))
+        assert encoded["reward_events"] == raw["reward_events"]
+        assert encoded["reward_event_log"] == list(raw["reward_event_log"])

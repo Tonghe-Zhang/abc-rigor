@@ -193,7 +193,7 @@ def test_confirmed_seat_retains_bounded_contact_history_without_placement_credit
     placed = fixture.sample(fixture.placement_dwell_s + 2 * fixture.dt)
     assert placed.scalar_reward() == pytest.approx(1.0)
     assert placed.scalar_success()
-    assert sum(event["event"] == "confirmed_seat" for event in placed.metrics["reward_events"]) == 1
+    assert sum(event["event"] == "confirmed_seat" for event in placed.metrics["reward_event_log"]) == 1
 
 
 def test_bounded_contact_before_confirmed_seat_invalidates_entry():
