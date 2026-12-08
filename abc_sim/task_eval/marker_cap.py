@@ -15,7 +15,7 @@ class MarkerCapEvaluator:
     """Track real pinch contacts, legal insertion, seating and released placement."""
 
     evaluation_interval_steps = 1
-    reward_version = "marker-cap-chamfer-continuity-v1"
+    reward_version = "marker-cap-valid-progress-max-v2"
 
     def __init__(self, *, model, spec, seat_dwell_s=0.3, placement_dwell_s=0.3):
         if not np.isfinite([seat_dwell_s, placement_dwell_s]).all() or min(seat_dwell_s, placement_dwell_s) <= 0:
@@ -62,8 +62,11 @@ class MarkerCapEvaluator:
         if nworld != 1:
             raise NotImplementedError("Marker capping requires native per-physics-step observation.")
         self._data = self._previous_time = self._previous_tip = self._result = None
+        self._previous_shoulder = None
+        self._previous_geometry_valid = False
         self._entry_valid = self._grasp_latched = self._seated_once = self._placed = False
         self._seat_time = self._placement_time = self._grasp_time = 0.0
+        self._best_cap_credit = 0.0
         self._events = []
 
     def after_reset(self, model, data):
@@ -194,17 +197,26 @@ class MarkerCapEvaluator:
             self._entry_valid = False
         if elapsed and self._previous_tip is not None:
             previous = self._previous_tip
-            displacement = float(np.linalg.norm(tip - previous))
+            displacement = float(
+                max(np.linalg.norm(tip - previous), np.linalg.norm(shoulder - self._previous_shoulder))
+            )
             if displacement > 2 * self._nib:
                 self._entry_valid = False
             # Bound the observed crossing to a local mouth neighbourhood. This
             # rejects an unobserved jump from a distant pose to an assembled pose.
-            if geometry_valid and previous[2] <= 0 < tip[2] and displacement <= 2 * self._nib:
+            if (
+                geometry_valid
+                and self._previous_geometry_valid
+                and previous[2] <= 0 < tip[2]
+                and displacement <= 2 * self._nib
+            ):
                 fraction = -previous[2] / (tip[2] - previous[2])
                 crossing = previous + fraction * (tip - previous)
                 if np.linalg.norm(crossing[:2]) + self._nib <= self._bore:
                     self._entry_valid = True
         self._previous_tip = tip.copy()
+        self._previous_shoulder = shoulder.copy()
+        self._previous_geometry_valid = geometry_valid
         self._grasp_time = self._grasp_time + elapsed if dual else 0.0
         if not self._grasp_latched and self._grasp_time >= 0.05:
             self._grasp_latched = True
@@ -246,19 +258,29 @@ class MarkerCapEvaluator:
         if not self._placed and self._placement_time >= self.placement_dwell_s:
             self._placed = True
             self._events.append({"event": "capped_table_placement", "time_s": float(data.time)})
-        insertion = float(np.clip(tip[2] / self._depth, 0, 1)) if self._entry_valid else 0.0
+        insertion_eligible = bool(geometry_valid and self._entry_valid and tip[2] > 0)
+        insertion = float(np.clip(tip[2] / self._depth, 0, 1)) if insertion_eligible else 0.0
         angle = float(np.arccos(np.clip(cosine, -1, 1)))
         proximity = float(np.exp(-max(0.0, -tip[2]) / 0.015))
         alignment = float(np.exp(-((angle / np.deg2rad(30)) ** 2)))
-        if tip[2] <= 0:
+        approach_eligible = bool(tip[2] <= 0 and cosine > 0.1 and penetration <= self.penetration_tolerance_m)
+        if approach_eligible:
             approach_width = clearance + 0.012 * (1 - np.exp(tip[2] / 0.005))
             centering = float(np.exp(-((np.linalg.norm(tip[:2]) / approach_width) ** 2)))
-            eligible_partial = cosine > 0.1 and penetration <= self.penetration_tolerance_m
-        else:
+            current_cap_credit = 0.8 * 0.195 * proximity * alignment * centering
+        elif insertion_eligible:
             centering = float(np.exp(-((collar_error / clearance) ** 2)))
-            eligible_partial = geometry_valid and self._entry_valid
-        joint = proximity * alignment * centering * (0.30 + 0.70 * insertion) if eligible_partial else 0.0
-        cap_credit = 0.8 if self._seated_once else 0.8 * (0.65 * joint + 0.25 * insertion)
+            # Every legal mouth traversal exceeds the bounded approach stage.
+            # The entire candidate requires current strict fit and entry history.
+            current_cap_credit = 0.8 * (0.195 + insertion * (0.455 * alignment * centering + 0.25))
+        else:
+            current_cap_credit = 0.0
+        if currently_capped:
+            current_cap_credit = 0.8
+        # Keep one jointly earned candidate, including approach observed at reset.
+        # This history never grants present seating or placement eligibility.
+        self._best_cap_credit = max(self._best_cap_credit, current_cap_credit)
+        cap_credit = self._best_cap_credit
         grasp_credit, placement_credit = 0.1 * self._grasp_latched, 0.1 * self._placed
         components = {
             "grasp_credit": grasp_credit,
@@ -270,6 +292,11 @@ class MarkerCapEvaluator:
             success=np.array([self._placed]),
             metrics={
                 **components,
+                "current_alignment_insertion_credit": current_cap_credit,
+                "best_alignment_insertion_credit": self._best_cap_credit,
+                "approach_eligible": approach_eligible,
+                "insertion_eligible": insertion_eligible,
+                "insertion_fraction": insertion,
                 "dual_grasp_latched": self._grasp_latched,
                 "entry_valid": self._entry_valid,
                 "currently_capped": currently_capped,
