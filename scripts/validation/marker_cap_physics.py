@@ -127,7 +127,21 @@ def _warnings(model, data):
     }
 
 
-def run_case(case: Case, *, keep_trajectory: bool = True) -> dict:
+def load_schedule(case: Case, marker_nose: float, *, align_load_duration: bool) -> tuple[float, float, float]:
+    approach_duration = (marker_nose + 0.004) / case.speed_m_s + 0.15
+    load_boundary = np.ceil(approach_duration * 30.0 - 1e-10) / 30.0
+    loaded_end = (load_boundary if align_load_duration else approach_duration) + case.load_hold_s
+    final_time = loaded_end + (0.65 if case.withdraw else 0.0) + (1.0 if case.release else 0.0)
+    return approach_duration, loaded_end, final_time
+
+
+def run_case(
+    case: Case,
+    *,
+    keep_trajectory: bool = True,
+    align_load_duration: bool = False,
+    stop_at_first_failure: bool = False,
+) -> dict:
     design = MarkerCapDesign() if case.seed is None else sample_design(case.seed)
     xml = make_object_model_xml(design, timestep=case.timestep_s)
     model = mujoco.MjModel.from_xml_string(xml)
@@ -181,9 +195,15 @@ def run_case(case: Case, *, keep_trajectory: bool = True) -> dict:
     material_points = material_probe_points(design)
     original_positions = {body: data.xipos[body].copy() for body in bodies}
     target_rotations = {marker: rotation(marker_q), cap: rotation(cap_q)}
-    approach_duration = (marker_nose + 0.004) / case.speed_m_s + 0.15
-    loaded_end = approach_duration + case.load_hold_s
-    final_time = loaded_end + (0.65 if case.withdraw else 0.0) + (1.0 if case.release else 0.0)
+    approach_duration, loaded_end, final_time = load_schedule(
+        case, marker_nose, align_load_duration=align_load_duration
+    )
+    penetration_limit = min(float(design.wall_thickness) * 0.25, float(design.radial_clearance) * 0.5)
+    first_failures = {}
+    first_failure_qpos = None
+    fit_observed = False
+    first_fit_time = None
+    stop_reason = None
     traces = []
     qpos_frames = []
     frame_times = []
@@ -200,7 +220,11 @@ def run_case(case: Case, *, keep_trajectory: bool = True) -> dict:
     qpos_writes_during_step = 0
     cumulative_fixture_work = 0.0
     start = time.perf_counter()
-    nstep = round(final_time / case.timestep_s)
+    nstep = (
+        int(np.ceil(final_time / case.timestep_s - 1e-10))
+        if align_load_duration
+        else round(final_time / case.timestep_s)
+    )
     for step in range(nstep):
         # Previous solved contacts were measured at the end of the prior loop.
         # Control must use poses reconstructed from the current integrated qpos.
@@ -322,6 +346,9 @@ def run_case(case: Case, *, keep_trajectory: bool = True) -> dict:
         traces.append(
             {
                 "time_s": float(data.time),
+                "contact_configuration_time_s": solved_pose_time,
+                "force_interval_start_s": now,
+                "force_interval_end_s": float(data.time),
                 "phase": phase,
                 "drive_force_n": 0.0 if released else axial_force,
                 "relative_drive_speed_m_s": relative_speed,
@@ -360,10 +387,40 @@ def run_case(case: Case, *, keep_trajectory: bool = True) -> dict:
             qpos_frames.append(data.qpos.copy())
             frame_times.append(float(data.time))
             next_frame += 1 / 30
+        current_fit = bool(score.metrics["currently_capped"])
+        if current_fit and first_fit_time is None:
+            first_fit_time = solved_pose_time
+        failed_conditions = {
+            "pair_penetration_limit": pair_penetration > penetration_limit,
+            "sampled_material_overlap_limit": overlap > penetration_limit,
+            "lost_confirmed_fit": fit_observed and not current_fit and phase == "sustained_load",
+            "loaded_depth_left_0_3mm_seating_band": (
+                fit_observed and phase == "sustained_load" and abs(depth - marker_nose) > 0.0003
+            ),
+            "object_escape_0_2m": any(
+                np.linalg.norm(data.xipos[body] - original_positions[body]) > 0.2 for body in bodies
+            ),
+        }
+        for reason, failed in failed_conditions.items():
+            if failed and reason not in first_failures:
+                if first_failure_qpos is None:
+                    first_failure_qpos = solved_pose_qpos.copy()
+                first_failures[reason] = {
+                    "contact_configuration_time_s": solved_pose_time,
+                    "step_end_time_s": float(data.time),
+                    "trace_index": len(traces) - 1,
+                }
+        fit_observed |= current_fit
+        if stop_at_first_failure and any(failed_conditions.values()):
+            stop_reason = [reason for reason, failed in failed_conditions.items() if failed]
+            if keep_trajectory and frame_times[-1] != float(data.time):
+                qpos_frames.append(data.qpos.copy())
+                frame_times.append(float(data.time))
+            break
     wall_seconds = time.perf_counter() - start
     loaded = [row for row in traces if row["phase"] == "sustained_load"]
-    steady = [row for row in loaded if row["time_s"] >= approach_duration + 0.1]
-    penetration_limit = min(float(design.wall_thickness) * 0.25, float(design.radial_clearance) * 0.5)
+    steady = [row for row in loaded if row["force_interval_start_s"] >= loaded[0]["force_interval_start_s"] + 0.1]
+    actual_loaded_seconds = len(loaded) * case.timestep_s
     summary = {
         "controller_force_application_point": "inertial COM",
         "controller_feedback_point": "inertial COM",
@@ -375,9 +432,23 @@ def run_case(case: Case, *, keep_trajectory: bool = True) -> dict:
         "physics_backend": "MuJoCo CPU mj_step",
         "mujoco_version": mujoco.__version__,
         "simulation_seconds": float(data.time),
-        "steps": nstep,
+        "steps": len(traces),
+        "planned_steps": nstep,
+        "terminated_early": len(traces) < nstep,
+        "stop_reason": stop_reason,
+        "first_failure_events": first_failures,
+        "first_confirmed_fit_time_s": first_fit_time,
+        "load_duration_boundary_aligned": align_load_duration,
+        "actual_loaded_seconds": actual_loaded_seconds,
+        "loaded_interval_start_s": loaded[0]["force_interval_start_s"] if loaded else None,
+        "loaded_interval_end_s": loaded[-1]["force_interval_end_s"] if loaded else None,
+        "requested_loaded_seconds_completed": actual_loaded_seconds + 1e-10 >= case.load_hold_s,
+        "force_measurement_scope": (
+            "drive_force_n is the commanded balanced COM wrench on each object; "
+            "pair_normal_force_sum_n sums solved normal magnitudes across marker/cap contacts, not axial force."
+        ),
         "wall_seconds": wall_seconds,
-        "microseconds_per_step": wall_seconds * 1e6 / nstep,
+        "microseconds_per_step": wall_seconds * 1e6 / len(traces),
         "model_timestep_s": float(model.opt.timestep),
         "solver_iterations": int(model.opt.iterations),
         "physics_profile": case.physics_profile,
@@ -406,25 +477,39 @@ def run_case(case: Case, *, keep_trajectory: bool = True) -> dict:
         "loaded_tip_cap_local_x_range_m": [
             min(row["tip_cap_local_x_m"] for row in loaded),
             max(row["tip_cap_local_x_m"] for row in loaded),
-        ],
+        ]
+        if loaded
+        else None,
         "loaded_axis_cosine_range": [
             min(row["axis_cosine"] for row in loaded),
             max(row["axis_cosine"] for row in loaded),
-        ],
+        ]
+        if loaded
+        else None,
         "engineering_pair_penetration_limit_m": penetration_limit,
         "within_pair_penetration_limit": max_pair_penetration <= penetration_limit,
-        "steady_peak_pair_penetration_m": max(row["pair_penetration_m"] for row in steady),
-        "steady_median_pair_penetration_m": float(np.median([row["pair_penetration_m"] for row in steady])),
+        "steady_peak_pair_penetration_m": max(row["pair_penetration_m"] for row in steady) if steady else None,
+        "steady_median_pair_penetration_m": float(np.median([row["pair_penetration_m"] for row in steady]))
+        if steady
+        else None,
         "steady_pair_penetration_fraction_of_wall": max(row["pair_penetration_m"] for row in steady)
-        / float(design.wall_thickness),
+        / float(design.wall_thickness)
+        if steady
+        else None,
         "steady_pair_penetration_fraction_of_clearance": max(row["pair_penetration_m"] for row in steady)
-        / float(design.radial_clearance),
+        / float(design.radial_clearance)
+        if steady
+        else None,
         "minimum_tip_end_margin_m": minimum_tip_end_margin if case.mode == "aligned" else None,
         "loaded_tip_depth_range_m": [
             min(row["tip_depth_m"] for row in loaded),
             max(row["tip_depth_m"] for row in loaded),
-        ],
-        "loaded_peak_blind_end_normal_force_n": max(row["blind_end_normal_force_n"] for row in loaded),
+        ]
+        if loaded
+        else None,
+        "loaded_peak_blind_end_normal_force_n": max(row["blind_end_normal_force_n"] for row in loaded)
+        if loaded
+        else None,
         "peak_pair_normal_force_sum_n": max(row["pair_normal_force_sum_n"] for row in traces),
         "peak_kinetic_energy_j": max(row["kinetic_energy_j"] for row in traces),
         "max_contact_count": max(row["contact_count"] for row in traces),
@@ -456,6 +541,7 @@ def run_case(case: Case, *, keep_trajectory: bool = True) -> dict:
         "qpos": np.array(qpos_frames),
         "frame_times": np.array(frame_times),
         "peak_contact_qpos": peak_contact_qpos,
+        "first_failure_qpos": first_failure_qpos,
     }
 
 

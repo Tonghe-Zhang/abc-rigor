@@ -72,6 +72,45 @@ def test_com_feedback_velocity_matches_finite_difference(physics_harness):
     np.testing.assert_allclose((data.xipos[bodies] - old_com) / elapsed, velocities, atol=2e-7, rtol=2e-7)
 
 
+@pytest.mark.parametrize("dt", (0.002, 0.001, 0.0005))
+def test_aligned_load_schedule_covers_five_actual_seconds(physics_harness, dt):
+    case = physics_harness.Case("duration", force_n=2, timestep_s=dt, load_hold_s=5)
+    approach, loaded_end, final_time = physics_harness.load_schedule(
+        case, MarkerCapDesign().insertion_depth, align_load_duration=True
+    )
+    ticks = np.arange(int(np.ceil(final_time / dt - 1e-10))) * dt
+    commands = np.floor((ticks + 1e-10) * 30.0) / 30.0
+    loaded = (commands >= approach) & (commands < loaded_end)
+    assert loaded.sum() * dt >= 5
+    assert loaded.sum() * dt <= 5 + dt
+
+
+def test_measured_aligned_duration_and_terminal_frame(physics_harness):
+    case = physics_harness.Case("duration_smoke", force_n=2, load_hold_s=0.1)
+    result = physics_harness.run_case(case, align_load_duration=True, stop_at_first_failure=True)
+    summary = result["summary"]
+    loaded = [row for row in result["trace"] if row["phase"] == "sustained_load"]
+    assert summary["requested_loaded_seconds_completed"]
+    assert summary["actual_loaded_seconds"] >= 0.1
+    assert not summary["terminated_early"]
+    assert summary["stop_reason"] is None
+    assert loaded[-1]["force_interval_end_s"] - loaded[0]["force_interval_start_s"] == pytest.approx(
+        summary["actual_loaded_seconds"]
+    )
+
+
+def test_failure_stops_before_unrestrained_escape(physics_harness):
+    case = physics_harness.Case("failure_stop", force_n=10, tilt_deg=8, load_hold_s=5)
+    result = physics_harness.run_case(case, align_load_duration=True, stop_at_first_failure=True)
+    summary = result["summary"]
+    assert summary["terminated_early"]
+    assert summary["stop_reason"]
+    assert summary["first_failure_events"]
+    assert result["first_failure_qpos"] is not None
+    assert result["frame_times"][-1] == pytest.approx(summary["simulation_seconds"])
+    assert not summary["requested_loaded_seconds_completed"]
+
+
 @pytest.mark.parametrize("seed", (None, 0, 3, 7))
 def test_material_probes_stay_inside_tapered_collider_or_nib(physics_harness, seed):
     design = MarkerCapDesign() if seed is None else sample_design(seed)
@@ -144,6 +183,7 @@ def test_wrong_approaches_are_physically_blocked(physics_harness, mode):
             0.0,
             marks=pytest.mark.xfail(
                 strict=True,
+                raises=AssertionError,
                 reason="COM-collocated tapered prototype exceeds penetration bounds under skewed loading.",
             ),
         ),
@@ -152,18 +192,29 @@ def test_wrong_approaches_are_physically_blocked(physics_harness, mode):
 )
 def test_off_axis_loading_stays_bounded(physics_harness, tilt, offset):
     case = physics_harness.Case("off_axis_load", force_n=10.0, tilt_deg=tilt, lateral_offset_m=offset)
-    summary = physics_harness.run_case(case, keep_trajectory=False)["summary"]
+    summary = physics_harness.run_case(
+        case, keep_trajectory=False, align_load_duration=True, stop_at_first_failure=True
+    )["summary"]
     assert summary["finite"] and not summary["warnings"]
+    assert summary["stop_reason"] is None, summary
+    assert summary["requested_loaded_seconds_completed"], summary
     assert summary["within_pair_penetration_limit"], summary
 
 
 @pytest.mark.xfail(
-    strict=True, reason="At 2 ms the COM-collocated 20 N fixture exceeds bounds during continued squeezing."
+    strict=True,
+    raises=AssertionError,
+    reason="At 2 ms the COM-collocated 20 N fixture exceeds bounds during continued squeezing.",
 )
 def test_five_second_continued_squeeze_stays_seated(physics_harness):
     summary = physics_harness.run_case(
-        physics_harness.Case("continued_squeeze", force_n=20, load_hold_s=5), keep_trajectory=False
+        physics_harness.Case("continued_squeeze", force_n=20, load_hold_s=5),
+        keep_trajectory=False,
+        align_load_duration=True,
+        stop_at_first_failure=True,
     )["summary"]
     assert summary["finite"] and not summary["warnings"]
+    assert summary["stop_reason"] is None, summary
+    assert summary["actual_loaded_seconds"] >= 5, summary
     assert summary["within_pair_penetration_limit"], summary
     np.testing.assert_allclose(summary["loaded_tip_depth_range_m"], summary["insertion_length_m"], atol=0.0003)
