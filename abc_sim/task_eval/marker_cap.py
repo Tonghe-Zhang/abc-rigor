@@ -15,6 +15,7 @@ class MarkerCapEvaluator:
     """Track real pinch contacts, legal insertion, seating and released placement."""
 
     evaluation_interval_steps = 1
+    reward_version = "marker-cap-chamfer-continuity-v1"
 
     def __init__(self, *, model, spec, seat_dwell_s=0.3, placement_dwell_s=0.3):
         if not np.isfinite([seat_dwell_s, placement_dwell_s]).all() or min(seat_dwell_s, placement_dwell_s) <= 0:
@@ -284,7 +285,10 @@ class MarkerCapEvaluator:
                 "penetration_tolerance_m": self.penetration_tolerance_m,
                 "table_support_n": table_load,
                 "reward_components": components,
-                "reward_events_version": 1,
-                "reward_events": deepcopy(self._events),
+                "reward_version": self.reward_version,
+                "reward_events_version": 2,
+                "reward_events": {event["event"]: event["time_s"] for event in self._events},
+                "reward_event_log_version": 1,
+                "reward_event_log": tuple(deepcopy(self._events)),
             },
         )

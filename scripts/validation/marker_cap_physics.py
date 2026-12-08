@@ -540,7 +540,9 @@ def run_case(
         "native_seated_observed": any(row["seated_once"] for row in traces),
         "native_grasp_credit_peak": max(row["grasp_credit"] for row in traces),
         "native_placement_credit_peak": max(row["placement_credit"] for row in traces),
-        "native_reward_events": score.metrics["reward_events"],
+        "native_reward_events": score.metrics["reward_event_log"],
+        "native_reward_version": score.metrics["reward_version"],
+        "native_reward_event_times": score.metrics["reward_events"],
         "fixture": (
             "Balanced axial drive plus 100 N/m transverse COM grips and capped angular grips with "
             "implicit viscous damping and gravity compensation; all grips removed during release."
