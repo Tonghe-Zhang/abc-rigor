@@ -16,7 +16,9 @@ from abc_sim.task_eval.marker_cap import MarkerCapEvaluator
 class MarkerCapFixture:
     """Prescribe small pose increments and inspect the real solved-contact evaluator."""
 
-    def __init__(self, seed=0, *, design=None, seat_dwell_s=0.03, placement_dwell_s=0.03, common_angle=0.0):
+    def __init__(
+        self, seed=0, *, design=None, seat_dwell_s=0.03, placement_dwell_s=0.03, common_angle=0.0, initial_pose=None
+    ):
         self.design = sample_design(seed) if design is None else design
         self.model = mujoco.MjModel.from_xml_string(make_object_model_xml(self.design))
         self.data = mujoco.MjData(self.model)
@@ -42,7 +44,7 @@ class MarkerCapFixture:
         self.common_rotation = self.common_rotation.reshape(3, 3)
         self.depth = -0.005
         self.park_hands()
-        self.pose(depth=self.depth)
+        self.pose(**{"depth": self.depth, **(initial_pose or {})})
         mujoco.mj_forward(self.model, self.data)
         self.evaluator.after_reset(self.model, self.data)
 
@@ -149,8 +151,10 @@ def fixture():
     return MarkerCapFixture()
 
 
-def assert_no_capping(result):
-    assert result.metrics["alignment_insertion_credit"] == 0
+def assert_no_current_capping(result):
+    assert result.metrics["current_alignment_insertion_credit"] == 0
+    assert result.metrics["insertion_fraction"] == 0
+    assert not result.metrics["insertion_eligible"]
     assert not result.metrics["currently_capped"]
     assert not result.metrics["seated_once"]
     assert not result.scalar_success()
@@ -205,14 +209,18 @@ def solved_state_snapshot(fixture):
     ],
     ids=["flipped-outside", "rear-end-first", "perpendicular-sidewall", "parallel-beside-cap", "through-blind-end"],
 )
-def test_invalid_directed_poses_cannot_earn_capping_credit(fixture, pose):
-    fixture.pose(**pose)
+def test_invalid_directed_poses_cannot_earn_capping_credit(pose):
+    fixture = MarkerCapFixture(initial_pose=pose)
     result = fixture.sample(0.05)
-    assert_no_capping(result)
+    assert_no_current_capping(result)
+    assert result.metrics["alignment_insertion_credit"] == 0
     assert not result.metrics["entry_valid"]
 
 
 def test_close_coaxial_approach_is_partial_and_not_a_seat(fixture):
+    initial = fixture.evaluator.evaluate_model_data(fixture.model, fixture.data)
+    assert initial.metrics["best_alignment_insertion_credit"] == initial.metrics["current_alignment_insertion_credit"]
+    assert 0 < initial.metrics["best_alignment_insertion_credit"] <= 0.156
     result = fixture.sample(0.05)
     assert 0 < result.metrics["alignment_insertion_credit"] < 0.2
     assert not result.metrics["entry_valid"]
@@ -235,7 +243,7 @@ def test_outside_approach_has_dense_joint_progress_without_requiring_neck_inside
     for pose in poses:
         fixture.pose(**{"depth": -0.015, **pose})
         result = fixture.sample()
-        credits.append(result.metrics["alignment_insertion_credit"])
+        credits.append(result.metrics["current_alignment_insertion_credit"])
         assert not result.metrics["entry_valid"]
         assert not result.metrics["seated_once"]
         assert result.metrics["placement_credit"] == 0
@@ -247,7 +255,7 @@ def test_teleport_from_outside_to_seated_depth_does_not_create_entry(fixture):
     fixture.sample()
     fixture.pose(depth=fixture.nose_length)
     result = fixture.sample(0.1)
-    assert_no_capping(result)
+    assert_no_current_capping(result)
     assert not result.metrics["entry_valid"]
 
 
@@ -256,7 +264,7 @@ def test_teleport_within_an_entered_segment_invalidates_its_history(fixture):
     assert entered.metrics["entry_valid"]
     fixture.pose(depth=fixture.nose_length)
     invalid = fixture.sample(0.1)
-    assert_no_capping(invalid)
+    assert_no_current_capping(invalid)
     assert not invalid.metrics["entry_valid"]
     fixture.move_depth(-0.005)
     assert fixture.seat().metrics["seated_once"]
@@ -274,7 +282,7 @@ def test_centered_inside_endpoint_cannot_hide_a_mouth_edge_crossing(fixture):
     fixture.sample()
     fixture.pose(depth=end[2], lateral=end[0])
     result = fixture.sample(0.1)
-    assert_no_capping(result)
+    assert_no_current_capping(result)
     assert not result.metrics["entry_valid"]
 
 
@@ -285,21 +293,163 @@ def test_side_entry_at_positive_depth_never_becomes_valid_by_waiting(fixture):
         fixture.pose(depth=fixture.nose_length / 2, lateral=float(lateral))
         fixture.sample()
     result = fixture.sample(0.1)
-    assert_no_capping(result)
+    assert_no_current_capping(result)
     assert not result.metrics["entry_valid"]
 
 
-def test_valid_entry_can_withdraw_and_reenter_without_banking_partial_reward(fixture):
+def test_valid_entry_retains_best_partial_reward_through_withdrawal_and_reentry(fixture):
     entered = fixture.move_depth(fixture.nose_length / 2)
     assert entered.metrics["entry_valid"]
     partial = entered.metrics["alignment_insertion_credit"]
     assert 0 < partial < 0.8
     outside = fixture.move_depth(-0.005)
     assert not outside.metrics["entry_valid"]
-    assert outside.metrics["alignment_insertion_credit"] < partial
+    assert outside.metrics["alignment_insertion_credit"] == pytest.approx(partial)
+    assert outside.metrics["current_alignment_insertion_credit"] < partial
     repeated = fixture.move_depth(fixture.nose_length / 2)
     assert repeated.metrics["entry_valid"]
     assert repeated.metrics["alignment_insertion_credit"] == pytest.approx(partial)
+
+
+def test_best_approach_survives_withdrawal_but_stays_below_real_entry(fixture):
+    approach = fixture.move_depth(0.0)
+    assert approach.metrics["alignment_insertion_credit"] == pytest.approx(0.156)
+    withdrawn = fixture.move_depth(-0.05)
+    assert withdrawn.metrics["current_alignment_insertion_credit"] < 0.156
+    assert withdrawn.metrics["alignment_insertion_credit"] == pytest.approx(0.156)
+    entered = fixture.move_depth(0.0001, angle=np.deg2rad(12))
+    assert entered.metrics["entry_valid"]
+    assert entered.metrics["alignment_insertion_credit"] > 0.156
+    assert entered.metrics["alignment_insertion_credit"] < 0.72
+    assert not entered.metrics["seated_once"]
+
+
+@pytest.mark.parametrize(
+    "invalid_pose",
+    [
+        {"depth": 0.01, "lateral": 0.02},
+        {"depth": 0.01, "angle": np.pi},
+        {"depth": 0.01, "angle": np.pi / 2},
+        {"depth": 0.10},
+        {"depth": 0.0, "angle": np.pi},
+    ],
+    ids=["beside", "rear-first", "sidewall", "blind-end", "reversed-outside"],
+)
+def test_invalid_geometry_cannot_increase_earned_partial_maximum(fixture, invalid_pose):
+    earned = fixture.move_depth(fixture.nose_length / 2)
+    credit = earned.metrics["alignment_insertion_credit"]
+    fixture.pose(**invalid_pose)
+    invalid = fixture.sample(0.4)
+    assert_no_current_capping(invalid)
+    assert not invalid.metrics["entry_valid"]
+    assert invalid.metrics["alignment_insertion_credit"] == pytest.approx(credit)
+    assert invalid.metrics["best_alignment_insertion_credit"] == pytest.approx(credit)
+    assert invalid.metrics["seat_dwell_s"] == invalid.metrics["placement_dwell_s"] == 0
+    assert invalid.metrics["placement_credit"] == 0
+
+
+def test_teleport_after_partial_progress_cannot_increase_retained_credit(fixture):
+    earned = fixture.move_depth(fixture.nose_length / 4)
+    fixture.pose(depth=fixture.nose_length)
+    invalid = fixture.sample(0.4)
+    assert_no_current_capping(invalid)
+    assert not invalid.metrics["entry_valid"]
+    assert invalid.metrics["alignment_insertion_credit"] == earned.metrics["alignment_insertion_credit"]
+
+
+def test_lateral_loss_then_recentering_inside_cannot_improve_the_bank(fixture):
+    earned = fixture.move_depth(fixture.nose_length / 2)
+    credit = earned.metrics["alignment_insertion_credit"]
+    fixture.pose(depth=fixture.nose_length / 2, lateral=0.02)
+    assert_no_current_capping(fixture.sample())
+    fixture.pose(depth=fixture.nose_length / 2)
+    centered = fixture.sample(0.4)
+    assert_no_current_capping(centered)
+    assert not centered.metrics["entry_valid"]
+    assert centered.metrics["alignment_insertion_credit"] == pytest.approx(credit)
+    fixture.move_depth(-0.005)
+    deeper = fixture.move_depth(fixture.nose_length * 0.75)
+    assert deeper.metrics["entry_valid"]
+    assert deeper.metrics["alignment_insertion_credit"] > credit
+
+
+@pytest.mark.parametrize("outside_angle", [np.pi, np.deg2rad(21)])
+def test_crossing_requires_a_previously_directed_pose(fixture, outside_angle):
+    fixture.pose(depth=-0.00001, angle=outside_angle)
+    fixture.sample()
+    before = fixture.evaluator.evaluate_model_data(fixture.model, fixture.data)
+    fixture.pose(depth=0.00001)
+    result = fixture.sample(0.1)
+    assert_no_current_capping(result)
+    assert not result.metrics["entry_valid"]
+    assert result.metrics["alignment_insertion_credit"] == before.metrics["alignment_insertion_credit"]
+
+
+def test_rotation_about_inserted_tip_cannot_preserve_entry(fixture):
+    entered = fixture.move_depth(0.0005)
+    assert entered.metrics["entry_valid"]
+    fixture.pose(depth=0.0005, angle=np.deg2rad(19))
+    result = fixture.sample()
+    assert result.metrics["object_penetration_m"] == 0
+    assert not result.metrics["entry_valid"]
+    assert_no_current_capping(result)
+    assert result.metrics["alignment_insertion_credit"] == entered.metrics["alignment_insertion_credit"]
+
+
+def test_reset_clears_partial_bank_and_observes_only_the_new_pose(fixture):
+    earned = fixture.move_depth(fixture.nose_length / 2)
+    assert earned.metrics["best_alignment_insertion_credit"] > 0.156
+    fixture.pose(depth=-0.005, angle=np.pi)
+    fixture.evaluator.reset()
+    mujoco.mj_forward(fixture.model, fixture.data)
+    fixture.evaluator.after_reset(fixture.model, fixture.data)
+    reset = fixture.evaluator.evaluate_model_data(fixture.model, fixture.data)
+    assert reset.metrics["best_alignment_insertion_credit"] == 0
+    assert reset.scalar_reward() == 0
+    assert_no_current_capping(reset)
+
+
+def test_repeated_partial_attempts_cannot_accumulate_credit(fixture):
+    peak = fixture.move_depth(fixture.nose_length / 2).scalar_reward()
+    for _ in range(3):
+        fixture.move_depth(-0.005)
+        result = fixture.move_depth(fixture.nose_length / 2)
+        assert result.scalar_reward() == pytest.approx(peak)
+        assert not result.metrics["seated_once"]
+
+
+def test_progress_trace_retains_joint_candidates_and_separates_current_placement(fixture, record_property):
+    rows = []
+
+    def record(phase, result):
+        rows.append({"phase": phase, "time_s": float(fixture.data.time), **result.to_info(squeeze=True)})
+        return result
+
+    record("reset_approach", fixture.evaluator.evaluate_model_data(fixture.model, fixture.data))
+    record("mouth_approach", fixture.move_depth(0.0))
+    entered = record("half_inserted", fixture.move_depth(fixture.nose_length / 2))
+    assert entered.scalar_reward() == pytest.approx(0.438)
+    record("withdrawn", fixture.move_depth(-0.005))
+    fixture.pose(depth=fixture.nose_length / 2, lateral=0.02)
+    invalid = record("beside_cap", fixture.sample(0.1))
+    assert_no_current_capping(invalid)
+    fixture.pose(depth=fixture.nose_length / 2)
+    centered = record("recentered_inside_without_entry", fixture.sample(0.1))
+    assert_no_current_capping(centered)
+    assert centered.scalar_reward() == entered.scalar_reward()
+    fixture.move_depth(-0.005)
+    record("fresh_deeper_entry", fixture.move_depth(fixture.nose_length * 0.75))
+    record("seated", fixture.seat())
+    fixture.move_depth(-0.05)
+    fixture.table_pose(capped=False)
+    uncapped = record("uncapped_on_table", fixture.sample(fixture.placement_dwell_s + 0.05))
+    assert uncapped.metrics["current_alignment_insertion_credit"] < 0.156
+    assert uncapped.metrics["alignment_insertion_credit"] == pytest.approx(0.8)
+    assert uncapped.metrics["placement_credit"] == 0
+    assert not uncapped.scalar_success()
+    rewards = [row["reward"] for row in rows]
+    assert all(previous <= current for previous, current in zip(rewards, rewards[1:]))
+    record_property("prescribed_progress_trace", json.dumps(rows, sort_keys=True))
 
 
 def test_invalid_inside_segment_requires_fresh_mouth_entry(fixture):
@@ -308,7 +458,7 @@ def test_invalid_inside_segment_requires_fresh_mouth_entry(fixture):
     invalid = fixture.sample()
     assert not invalid.metrics["entry_valid"]
     fixture.pose(depth=fixture.nose_length / 2)
-    assert_no_capping(fixture.sample(0.1))
+    assert_no_current_capping(fixture.sample(0.1))
     fixture.move_depth(-0.005)
     valid = fixture.move_depth(fixture.nose_length / 2)
     assert valid.metrics["entry_valid"]
@@ -325,7 +475,7 @@ def test_whole_neck_must_fit_even_when_tip_is_on_axis(fixture):
         collar in (contact.geom1, contact.geom2) and ({contact.geom1, contact.geom2} & walls) and contact.dist < 0
         for contact in fixture.data.contact
     )
-    assert_no_capping(result)
+    assert_no_current_capping(result)
     assert not result.metrics["entry_valid"]
 
 
@@ -346,7 +496,7 @@ def test_offset_collar_cannot_cross_actual_shell_when_tip_center_is_inside_bore(
         collar in (contact.geom1, contact.geom2) and ({contact.geom1, contact.geom2} & walls) and contact.dist < 0
         for contact in fixture.data.contact
     )
-    assert_no_capping(result)
+    assert_no_current_capping(result)
     assert not result.metrics["entry_valid"]
 
 
@@ -383,7 +533,7 @@ def test_nib_envelope_must_fit_when_collar_has_not_reached_mouth(fixture):
         nib in (contact.geom1, contact.geom2) and ({contact.geom1, contact.geom2} & walls) and contact.dist < 0
         for contact in fixture.data.contact
     )
-    assert_no_capping(result)
+    assert_no_current_capping(result)
     assert not result.metrics["entry_valid"]
 
 
@@ -401,7 +551,7 @@ def test_legal_nib_entry_does_not_require_the_outside_collar_to_fit_the_bore(fix
 def test_pen_cannot_receive_seat_credit_by_passing_the_closed_end(fixture):
     fixture.move_depth(fixture.nose_length / 2)
     result = fixture.move_depth(fixture.cavity_depth + 0.010)
-    assert_no_capping(result)
+    assert_no_current_capping(result)
     assert not result.metrics["entry_valid"]
 
 
@@ -416,7 +566,7 @@ def test_narrow_clearance_rejects_shoulder_overlap_above_half_the_clearance():
     assert result.metrics["penetration_tolerance_m"] == pytest.approx(expected_tolerance)
     assert result.metrics["shoulder_depth_m"] == pytest.approx(0.00045)
     assert expected_tolerance < result.metrics["object_penetration_m"] < 0.0005
-    assert_no_capping(result)
+    assert_no_current_capping(result)
     assert not result.metrics["entry_valid"]
 
 
@@ -730,12 +880,12 @@ def test_physical_completion_does_not_require_unearned_grasp_bonus(fixture):
     assert result.scalar_success()
 
 
-@pytest.mark.parametrize("invalid", ["hovering", "robot-held", "moving"])
+@pytest.mark.parametrize("invalid", ["hovering", "marker-held", "cap-held", "moving"])
 def test_placement_requires_present_support_release_and_low_speed(fixture, invalid):
     fixture.seat()
     fixture.table_pose(hover=0.02 if invalid == "hovering" else 0.0)
-    if invalid == "robot-held":
-        fixture.grip("left", "marker")
+    if invalid in ("marker-held", "cap-held"):
+        fixture.grip("left", invalid.removesuffix("-held"))
     elif invalid == "moving":
         fixture.data.joint("marker_joint").qvel[0] = 0.2
         fixture.data.joint("cap_joint").qvel[0] = 0.2
@@ -816,7 +966,7 @@ def test_reward_diagnostics_preserve_version_and_all_events_after_info_conversio
         fixture.table_pose()
         result = fixture.sample(fixture.placement_dwell_s + 2 * fixture.dt)
     raw = result.metrics
-    assert raw["reward_version"] == "marker-cap-chamfer-continuity-v1"
+    assert raw["reward_version"] == "marker-cap-valid-progress-max-v2"
     assert raw["reward_events_version"] == 2
     assert raw["reward_event_log_version"] == 1
     assert isinstance(raw["reward_events"], dict)

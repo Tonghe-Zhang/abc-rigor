@@ -97,7 +97,8 @@ def test_chamfer_knee_rejects_wall_crossing_even_when_section_endpoints_fit(tilt
         for contact in fixture.data.contact
     )
     assert not result.metrics["entry_valid"]
-    assert result.metrics["alignment_insertion_credit"] == 0
+    assert result.metrics["current_alignment_insertion_credit"] == 0
+    assert not result.metrics["insertion_eligible"]
 
 
 def test_nib_swept_sphere_checks_chamfer_knee():
@@ -134,7 +135,8 @@ def test_chamfer_profile_preserves_invalid_entry_guards(invalid):
     result = fixture.sample(0.4)
     assert not result.metrics["entry_valid"]
     assert not result.metrics["seated_once"]
-    assert result.metrics["alignment_insertion_credit"] == 0
+    assert result.metrics["current_alignment_insertion_credit"] == 0
+    assert not result.metrics["insertion_eligible"]
     assert not result.scalar_success()
 
 
@@ -162,6 +164,8 @@ def assert_bounded_transient(fixture, result, lateral, *, shoulder_depth=0.0):
     assert evaluator._inserted_envelope(shoulder, axis, radial_tolerance=evaluator.penetration_tolerance_m)[0]
     assert result.metrics["object_penetration_m"] <= evaluator.penetration_tolerance_m
     assert not result.metrics["currently_capped"]
+    assert not result.metrics["insertion_eligible"]
+    assert result.metrics["current_alignment_insertion_credit"] == 0
     assert result.metrics["seat_dwell_s"] == 0
     assert result.metrics["placement_dwell_s"] == 0
     assert result.metrics["placement_credit"] == 0
