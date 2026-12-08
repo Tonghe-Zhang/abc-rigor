@@ -17,6 +17,7 @@ from .tasks.grab_clutter import GrabClutterRandomizer
 from .tasks.drawer import DrawerRandomizer
 from .tasks.mugs import MugFlipRandomizer, MugTreeRandomizer
 from .tasks.marker import MarkerRandomizer
+from .tasks.marker_cap import MarkerCapRandomizer
 from .tasks.multi_drawer_search import MultiDrawerSearchRandomizer
 from .tasks.pack_and_pour_fruit import PackAndPourFruitRandomizer
 from .tasks.pack_suitcase import PackSuitcaseRandomizer
@@ -29,6 +30,7 @@ from .tasks.sweep import SweepRandomizer
 _WATER_BOTTLE_RANDOMIZER = WaterBottleRandomizer()
 
 TASK_RANDOMIZERS: dict[str, SceneRandomizer] = {
+    "marker_cap": MarkerCapRandomizer(),
     "shape_matching": ShapeMatchingRandomizer(),
     "pack_and_pour_fruit": PackAndPourFruitRandomizer(),
     "pack_suitcase": PackSuitcaseRandomizer(),

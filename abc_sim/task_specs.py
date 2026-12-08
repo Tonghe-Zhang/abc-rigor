@@ -146,6 +146,18 @@ def _normalize_key(value: str) -> str:
 
 _TASK_SPECS: tuple[SimTaskSpec, ...] = (
     SimTaskSpec(
+        name="rl_cap_marker",
+        env_task="marker_cap",
+        prompt=(
+            "Hold the marker and its cap in different hands, put the cap onto the writing end, "
+            "then place the capped marker on the table."
+        ),
+        max_chunks=120,
+        description="Grasp a randomized marker and cap, align and insert the writing end, and set down the capped marker.",
+        evaluator_name="marker_cap",
+        aliases=("cap the marker", "put the cap on the marker"),
+    ),
+    SimTaskSpec(
         name="shape_matching",
         env_task="shape_matching",
         prompt=SHAPE_MATCHING_PROMPTS[0],
