@@ -427,6 +427,8 @@ def build_marker_cap(design: MarkerCapDesign) -> tuple[list[ET.Element], list[ET
     )
     for name, z, size in [
         ("cap_mouth", 0, design.bore_radius),
+        ("cap_profile_mouth", 0, design.bore_radius + design.chamfer_width),
+        ("cap_profile_bore", design.chamfer_depth, design.bore_radius),
         ("cap_inner_end", design.cavity_depth, 0.0006),
         ("cap_outer_end", design.cap_length, 0.0006),
     ]:
@@ -647,6 +649,8 @@ def scene_xml(design: MarkerCapDesign | None = None) -> str:
     design = MarkerCapDesign() if design is None else design
     models = Path(__file__).resolve().parents[2] / "models"
     root = ET.parse(models / "yam_bimanual_empty.xml").getroot()
+    root.find("option").set("cone", "elliptic")
+    root.find("option").set("impratio", "10")
     station = mujoco.MjModel.from_xml_string(_resolve_scene_xml_paths(ET.tostring(root, encoding="unicode"), models))
     for body in root.findall(".//body"):
         body_id = station.body(body.attrib["name"]).id

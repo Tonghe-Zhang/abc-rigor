@@ -437,6 +437,20 @@ def run_case(
         "terminated_early": len(traces) < nstep,
         "stop_reason": stop_reason,
         "first_failure_events": first_failures,
+        "physics_bound_violations": [
+            reason
+            for reason in first_failures
+            if reason in ("pair_penetration_limit", "sampled_material_overlap_limit")
+        ],
+        "alignment_events": [
+            reason
+            for reason in first_failures
+            if reason in ("lost_confirmed_fit", "loaded_depth_left_0_3mm_seating_band", "object_escape_0_2m")
+        ],
+        "outcome_interpretation": (
+            "Loss of fit or sideways escape under compliant COM supports is an alignment outcome, "
+            "not by itself a physics defect. Early-stop prefixes do not establish a completed load hold."
+        ),
         "first_confirmed_fit_time_s": first_fit_time,
         "load_duration_boundary_aligned": align_load_duration,
         "actual_loaded_seconds": actual_loaded_seconds,

@@ -1,6 +1,6 @@
 <mujoco model="yam_marker_cap">
   <compiler angle="radian" meshdir="assets/i2rt_yam/assets" boundmass="0.001" boundinertia="0" />
-  <option integrator="implicitfast" />
+  <option integrator="implicitfast" cone="elliptic" impratio="10" />
   <visual>
     <global azimuth="120" elevation="-20" offwidth="1920" offheight="1080" />
     <quality shadowsize="8192" offsamples="16" />
@@ -412,6 +412,8 @@
       <geom name="cap_wall_23" type="mesh" mesh="cap_wall_23" mass="0.0003541666666666667" material="marker_cap" group="3" contype="1" conaffinity="1" condim="4" friction="0.7 0.005 0.0001" solref="0.004 1" solimp="0.95 0.99 0.0005" />
       <geom name="cap_blind_end" type="cylinder" size="0.0112966443585 0.0015" pos="0 0 0.0425" mass="0.0015" material="marker_cap" group="3" contype="1" conaffinity="1" condim="4" friction="0.7 0.005 0.0001" solref="0.004 1" solimp="0.95 0.99 0.0005" />
       <site name="cap_mouth" pos="0 0 0" size="0.0072" rgba="0 0 0 0" group="5" />
+      <site name="cap_profile_mouth" pos="0 0 0" size="0.008199999999999999" rgba="0 0 0 0" group="5" />
+      <site name="cap_profile_bore" pos="0 0 0.0025" size="0.0072" rgba="0 0 0 0" group="5" />
       <site name="cap_inner_end" pos="0 0 0.041" size="0.0006" rgba="0 0 0 0" group="5" />
       <site name="cap_outer_end" pos="0 0 0.044" size="0.0006" rgba="0 0 0 0" group="5" />
       <geom name="cap_shell_visual" type="mesh" mesh="cap_shell_visual_mesh" contype="0" conaffinity="0" mass="0" group="2" material="marker_cap" />
