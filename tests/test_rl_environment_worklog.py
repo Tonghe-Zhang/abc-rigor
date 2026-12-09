@@ -10,6 +10,7 @@ from unittest.mock import patch
 import mujoco
 import numpy as np
 import pytest
+
 from abc_sim.block_appearance import sample_native_wood_appearance, validate_appearance
 from abc_sim.randomization.assets.block_appearance import (
     native_wood_pixels,
@@ -31,7 +32,6 @@ from abc_sim.task_runtime.interrupted import InterruptedInstructionRuntime
 from abc_sim.task_runtime.registry import make_task_runtime
 from abc_sim.task_runtime.rl_conveyor import RLConveyorRuntime
 from abc_sim.task_specs import get_task_spec
-
 from tests import test_ball_tray_window as tray_tests
 from tests import test_multi_drawer_rewards as drawer_tests
 from tests.test_rl_conveyor import Fixture, fixture_xml
@@ -339,7 +339,7 @@ class InterruptedFixture(Fixture):
                 "first_body": "conveyor_object_1",
                 "second_body": "conveyor_object_2",
                 "prompt": "Return the first object, then pick up the second and place it in the bin.",
-                "reward_version": "interrupted_clutter_bin_v2",
+                "reward_version": "interrupted_clutter_milestones_v3",
             },
         }
         state = SimpleNamespace(metadata=metadata, object_states={})
@@ -357,8 +357,8 @@ class InterruptedFixture(Fixture):
         return result
 
 
-@pytest.mark.parametrize("distance, expected", [(0.049, 0.2), (0.051, 0.1), (0.099, 0.1), (0.101, 0.05)])
-def test_interrupted_clutter_current_return_bands_and_one_shot_clock(distance, expected):
+@pytest.mark.parametrize("distance, expected", [(0.049, 0.2), (0.051, 0.1), (0.099, 0.1), (0.101, 0.0)])
+def test_interrupted_clutter_home_milestones_and_one_shot_clock(distance, expected):
     fixture = InterruptedFixture()
     assert fixture.sample().scalar_reward() == 0.0
     fixture.grasp(1)
@@ -372,7 +372,7 @@ def test_interrupted_clutter_current_return_bands_and_one_shot_clock(distance, e
     assert result.metrics["return_credit"] == expected
     assert fixture.evaluator._first_lift_at == first_time
     fixture.grasp(2)
-    assert fixture.sample().scalar_reward() == pytest.approx(0.1 + expected + 0.1)
+    assert fixture.sample().scalar_reward() == pytest.approx(0.1 + 0.6 + expected)
     assert not fixture.sample().scalar_success()
 
 
@@ -455,7 +455,7 @@ def test_rl_identity_cannot_be_disabled_by_reset_override(task, flag):
         spec.resolve_reset_request({flag: False})
 
 
-def test_interrupted_clutter_regrasp_removes_return_and_early_second_pick_needs_a_fresh_lift():
+def test_interrupted_clutter_regrasp_retains_credit_and_early_second_pick_needs_a_fresh_lift():
     fixture = InterruptedFixture()
     fixture.grasp(2, "right")
     fixture.grasp(1, "left")
@@ -467,7 +467,7 @@ def test_interrupted_clutter_regrasp_removes_return_and_early_second_pick_needs_
     fixture.arm("left", [2, 0, 2])
     assert fixture.sample(0.1).metrics["return_credit"] == 0.20
     fixture.grasp(1)
-    assert fixture.sample().metrics["return_credit"] == 0.0
+    assert fixture.sample().metrics["return_credit"] == 0.20
     fixture.move(2, fixture.evaluator._origin[1])
     fixture.arm("right", [2, 0, 2])
     fixture.sample(0.1)
@@ -480,7 +480,9 @@ def test_interrupted_clutter_regrasp_removes_return_and_early_second_pick_needs_
     fixture.arm("right", [2, 0, 2])
     fixture.sample(0.1)
     fixture.grasp(2, "right")
-    assert fixture.sample().metrics["second_pick_credit"] == 0.10
+    result = fixture.sample()
+    assert result.metrics["second_pick_credit"] == 0.0
+    assert result.metrics["reward_events"]["second_pick_at_s"] is not None
 
 
 def test_interruption_updates_the_runtime_prompt_once_without_replacing_native_tasks():

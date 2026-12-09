@@ -1,5 +1,10 @@
 # Revised success conditions
 
+- **Interrupted clutter (`rl_grab_specific_object_from_clutter`):** retain
+  0.1 initial pickup, 0.6 post-revision outside-bin release, 0.1 coarse home,
+  0.1 precise home and 0.1 B deposit. The outside-bin release requires no
+  support or settling. See [Interrupted clutter milestones](interrupted-clutter-reward.md)
+  for provenance, geometry, terminal precedence and the versioned budget.
 - **Marker capping (`rl_cap_marker`):** retain the best jointly valid approach
   or insertion score, with chronological directed mouth entry required for
   insertion credit. Confirmed seating and current released table placement

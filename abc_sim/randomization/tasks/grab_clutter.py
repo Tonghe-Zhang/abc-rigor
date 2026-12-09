@@ -602,7 +602,7 @@ class GrabClutterRandomizer(SceneRandomizer):
                     f"Actually, put the {target_selection['label']} back where it was, "
                     f"then pick up the {second['label']} and place it in the bin."
                 ),
-                "reward_version": "interrupted_clutter_bin_v2",
+                "reward_version": "interrupted_clutter_milestones_v3",
             }
             if env is not None:
                 env.prompt = metadata["prompt"]

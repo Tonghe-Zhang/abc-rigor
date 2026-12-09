@@ -1,4 +1,4 @@
-"""Forbidden A-bin deposits retain only earned A-pickup credit."""
+"""Forbidden A-bin deposits retain earned milestones and prevent new credit."""
 
 import mujoco
 import numpy as np
@@ -41,19 +41,19 @@ def test_bin_deposit_terminates_before_or_after_instruction_switch(stage, expect
     assert fixture.sample(2.0) is result
 
 
-@pytest.mark.parametrize("distance, earned", [(0.049, 0.3), (0.051, 0.2), (0.101, 0.15)])
-def test_bin_failure_discards_return_credit_after_regrasp(distance, earned):
+@pytest.mark.parametrize("distance, earned", [(0.049, 0.9), (0.051, 0.8), (0.101, 0.7)])
+def test_bin_failure_preserves_prior_milestones_after_regrasp(distance, earned):
     fixture = InterruptedFixture()
     fixture.grasp()
     fixture.sample(1.1)
     fixture.evaluator.begin_revised_action(fixture.data)
     assert return_first(fixture, distance).scalar_reward() == pytest.approx(earned)
     fixture.grasp()
-    assert fixture.sample().scalar_reward() == pytest.approx(0.1)
+    assert fixture.sample().scalar_reward() == pytest.approx(earned)
     result = deposit_first(fixture)
-    assert result.scalar_reward() == pytest.approx(0.1)
+    assert result.scalar_reward() == pytest.approx(earned)
     assert result.metrics["first_pick_credit"] == pytest.approx(0.1)
-    assert result.metrics["return_credit"] == 0.0
+    assert result.metrics["return_credit"] == pytest.approx(earned - 0.7)
     assert result.metrics["second_pick_credit"] == 0.0
     assert result.metrics["reward_events"]["post_revision_return_at_s"] < result.metrics["terminated_at_s"]
     assert not result.scalar_success()
@@ -70,7 +70,7 @@ def test_bin_failure_wins_on_tick_that_would_finish_second_grasp():
     fixture.grasp()
     fixture.sample(1.1)
     fixture.evaluator.begin_revised_action(fixture.data)
-    assert return_first(fixture).scalar_reward() == pytest.approx(0.3)
+    assert return_first(fixture).scalar_reward() == pytest.approx(0.9)
     fixture.move(2, [0, 0.30, 0.10])
     fixture.arm("right", [0, 0.30, 0.10])
     fixture.sample()
@@ -81,7 +81,7 @@ def test_bin_failure_wins_on_tick_that_would_finish_second_grasp():
     assert result.metrics["second_pick_credit"] == 0.0
     assert fixture.data.time + fixture.model.opt.timestep >= started + 0.05
     result = deposit_first(fixture)
-    assert result.scalar_reward() == pytest.approx(0.1)
+    assert result.scalar_reward() == pytest.approx(0.9)
     assert result.metrics["second_pick_credit"] == 0.0
     assert result.metrics["task_terminated"]
     assert not result.scalar_success()
@@ -95,12 +95,12 @@ def test_second_grasp_requires_return_and_fresh_post_return_pickup():
     fixture.grasp(2, "right")
     assert fixture.sample().scalar_reward() == pytest.approx(0.1)
     assert fixture.sample().metrics["second_pick_credit"] == 0.0
-    assert return_first(fixture).scalar_reward() == pytest.approx(0.3)
+    assert return_first(fixture).scalar_reward() == pytest.approx(0.9)
     fixture.move(2, fixture.evaluator._origin[1])
     fixture.arm("right", [2, 0, 2])
     fixture.sample()
     result = fixture.grasp(2, "right")
-    assert result.scalar_reward() == pytest.approx(0.4)
+    assert result.scalar_reward() == pytest.approx(0.9)
     assert not result.scalar_success()
     assert not result.metrics["task_terminated"]
 
@@ -184,3 +184,6 @@ def test_reset_clears_terminal_state_and_preserved_credit():
     assert not result.metrics["ever_failed"]
     assert fixture.evaluator._first_return_at is None
     assert fixture.evaluator._second_pick_at is None
+    assert fixture.evaluator._outside_release_at is None
+    assert fixture.evaluator._coarse_return_at is None
+    assert fixture.evaluator._precise_return_at is None

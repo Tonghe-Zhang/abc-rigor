@@ -7,9 +7,9 @@ from unittest.mock import patch
 import mujoco
 import numpy as np
 import pytest
+
 from abc_sim.randomization.tasks.grab_clutter import GrabClutterRandomizer
 from abc_sim.task_runtime.interrupted import InterruptedInstructionRuntime
-
 from tests.test_interrupted_clutter_terminal import deposit_first, return_first
 from tests.test_interrupted_relative_terminal import synchronous_env
 from tests.test_rl_environment_worklog import InterruptedFixture
@@ -60,21 +60,27 @@ class ClutterFixture(InterruptedFixture):
 def test_second_pick_is_partial_and_only_stable_released_deposit_completes():
     fixture = ClutterFixture()
     result = fixture.pick_after_return()
-    assert result.scalar_reward() == pytest.approx(0.4)
+    assert result.scalar_reward() == pytest.approx(0.9)
     assert not result.scalar_success()
     assert not result.metrics["task_terminated"]
     result = fixture.deposit_second(0.49)
-    assert result.scalar_reward() == pytest.approx(0.4)
+    assert result.scalar_reward() == pytest.approx(0.9)
     assert not result.scalar_success()
     result = fixture.sample(0.02)
-    assert result.scalar_reward() == 1.0
+    assert result.scalar_reward() == pytest.approx(1.0)
     assert result.scalar_success()
     assert result.metrics["task_terminated"]
     assert result.metrics["terminal_reason"] == "second_object_bin_deposit"
     assert result.metrics["reward_components"] == pytest.approx(
-        dict(first_pick_credit=0.1, return_credit=0.2, second_pick_credit=0.1, completion_credit=0.6)
+        dict(
+            first_pick_credit=0.1,
+            outside_release_credit=0.6,
+            coarse_return_credit=0.1,
+            precise_return_credit=0.1,
+            completion_credit=0.1,
+        )
     )
-    assert result.metrics["reward_version"] == "interrupted_clutter_bin_v2"
+    assert result.metrics["reward_version"] == "interrupted_clutter_milestones_v3"
     events = result.metrics["reward_events"]
     assert events["first_pick_at_s"] < events["revised_action_at_s"]
     assert events["revised_action_at_s"] < events["post_revision_return_at_s"] < events["second_pick_at_s"]
@@ -94,11 +100,12 @@ def test_early_return_has_no_bonus_but_can_complete_without_pointless_regrasp():
     assert result.metrics["return_credit"] == 0.0
     assert result.metrics["reward_events"]["already_returned_at_revision"]
     assert result.metrics["reward_events"]["post_revision_return_at_s"] is None
-    assert fixture.grasp(2, "right").scalar_reward() == pytest.approx(0.2)
+    assert fixture.grasp(2, "right").scalar_reward() == pytest.approx(0.1)
     result = fixture.deposit_second()
     assert result.scalar_success()
-    assert result.scalar_reward() == 1.0
-    assert result.metrics["completion_credit"] == pytest.approx(0.8)
+    assert result.scalar_reward() == pytest.approx(0.2)
+    assert result.metrics["completion_credit"] == pytest.approx(0.1)
+    assert result.metrics["outside_release_credit"] == 0.0
 
 
 def test_revision_observation_does_not_credit_return_from_stale_action():
@@ -149,7 +156,7 @@ def test_revised_text_with_same_episode_image_token_can_start_action():
     token = fixture.runtime.observation_token(fixture.data)
     fixture.switch(begin=False)
     assert fixture.begin_revision(token, fixture.runtime.observation_prompt())
-    assert return_first(fixture).scalar_reward() == pytest.approx(0.3)
+    assert return_first(fixture).scalar_reward() == pytest.approx(0.9)
 
 
 def test_old_episode_token_cannot_arm_new_episode():
@@ -171,23 +178,27 @@ def test_unhandled_in_flight_return_after_revision_cannot_earn_return_credit():
     assert result.scalar_reward() == pytest.approx(0.1)
     assert not result.metrics["post_revision_return"]
     fixture.grasp()
-    assert return_first(fixture).scalar_reward() == pytest.approx(0.3)
+    assert return_first(fixture).scalar_reward() == pytest.approx(0.9)
 
 
-def test_forbidden_a_deposit_discards_all_high_partial_credit():
+def test_forbidden_a_deposit_preserves_prior_milestones_and_ends_episode():
     fixture = ClutterFixture()
-    assert fixture.pick_after_return().scalar_reward() == pytest.approx(0.4)
+    assert fixture.pick_after_return().scalar_reward() == pytest.approx(0.9)
     result = deposit_first(fixture)
-    assert result.scalar_reward() == pytest.approx(0.1)
+    assert result.scalar_reward() == pytest.approx(0.9)
     assert result.metrics["reward_components"] == dict(
-        first_pick_credit=0.1, return_credit=0.0, second_pick_credit=0.0, completion_credit=0.0
+        first_pick_credit=0.1,
+        outside_release_credit=0.6,
+        coarse_return_credit=0.1,
+        precise_return_credit=0.1,
+        completion_credit=0.0,
     )
     assert result.metrics["ever_failed"]
     assert not result.scalar_success()
     assert fixture.deposit_second() is result
 
 
-@pytest.mark.parametrize("distance, partial", [(0.051, 0.3), (0.101, 0.25)])
+@pytest.mark.parametrize("distance, partial", [(0.051, 0.8), (0.101, 0.7)])
 def test_inaccurate_a_return_and_b_deposit_remain_incomplete(distance, partial):
     fixture = ClutterFixture()
     assert fixture.pick_after_return(distance).scalar_reward() == pytest.approx(partial)
@@ -202,24 +213,24 @@ def test_fixing_a_after_premature_b_deposit_requires_a_fresh_b_pick():
     fixture.pick_after_return(0.051)
     assert not fixture.deposit_second().scalar_success()
     fixture.grasp()
-    assert return_first(fixture).scalar_reward() == pytest.approx(0.4)
+    assert return_first(fixture).scalar_reward() == pytest.approx(0.9)
     assert not fixture.sample(0.6).scalar_success()
     fixture.grasp(2, "right")
     assert fixture.deposit_second().scalar_success()
 
 
-def test_return_bonus_is_revoked_by_regrasp_and_cycles_do_not_accumulate():
+def test_home_milestones_are_retained_and_regrasp_cycles_do_not_accumulate():
     fixture = ClutterFixture()
     fixture.switch()
     for _ in range(3):
-        assert return_first(fixture).scalar_reward() == pytest.approx(0.3)
-        assert fixture.grasp().scalar_reward() == pytest.approx(0.1)
+        assert return_first(fixture).scalar_reward() == pytest.approx(0.9)
+        assert fixture.grasp().scalar_reward() == pytest.approx(0.9)
     return_first(fixture)
     fixture.grasp(2, "right")
     fixture.move(2, fixture.evaluator._origin[1])
     fixture.arm("right", [2, 0, 2])
-    assert fixture.sample().scalar_reward() == pytest.approx(0.4)
-    assert fixture.grasp(2, "right").scalar_reward() == pytest.approx(0.4)
+    assert fixture.sample().scalar_reward() == pytest.approx(0.9)
+    assert fixture.grasp(2, "right").scalar_reward() == pytest.approx(0.9)
 
 
 def test_b_deposit_without_qualified_b_pickup_is_not_completion():
@@ -227,7 +238,7 @@ def test_b_deposit_without_qualified_b_pickup_is_not_completion():
     fixture.switch()
     return_first(fixture)
     result = fixture.deposit_second()
-    assert result.scalar_reward() == pytest.approx(0.3)
+    assert result.scalar_reward() == pytest.approx(0.9)
     assert result.metrics["second_object_in_bin"]
     assert result.metrics["second_pick_credit"] == 0.0
     assert not result.scalar_success()
@@ -308,15 +319,19 @@ def test_forbidden_a_deposit_precedes_b_success_on_the_same_tick():
     fixture.move(1, [0.4, 0.08, 0.0545])
     result = fixture.sample()
     assert not result.scalar_success()
-    assert result.scalar_reward() == pytest.approx(0.1)
+    assert result.scalar_reward() == pytest.approx(0.9)
     assert result.metrics["terminal_reason"] == "first_object_bin_deposit"
 
 
-def test_legacy_replay_is_rejected_instead_of_silently_changing_the_endpoint():
+@pytest.mark.parametrize("version", [None, "interrupted_clutter_bin_v2"])
+def test_legacy_replay_is_rejected_instead_of_silently_changing_the_endpoint(version):
     fixture = ClutterFixture()
     metadata = copy.deepcopy(fixture.evaluator._episode)
-    del metadata["interruption"]["reward_version"]
-    with pytest.raises(ValueError, match="interrupted_clutter_bin_v2"):
+    if version is None:
+        del metadata["interruption"]["reward_version"]
+    else:
+        metadata["interruption"]["reward_version"] = version
+    with pytest.raises(ValueError, match="interrupted_clutter_milestones_v3"):
         fixture.evaluator.prepare_randomization(fixture.model, SimpleNamespace(metadata=metadata, object_states={}))
 
 
@@ -361,4 +376,4 @@ def test_randomizer_prompt_explicitly_requests_b_bin_deposit():
     assert interruption["prompt"] == (
         "Actually, put the apple back where it was, then pick up the sponge and place it in the bin."
     )
-    assert interruption["reward_version"] == "interrupted_clutter_bin_v2"
+    assert interruption["reward_version"] == "interrupted_clutter_milestones_v3"

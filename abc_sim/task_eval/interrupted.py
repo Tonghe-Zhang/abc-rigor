@@ -184,13 +184,13 @@ class InterruptedPickupEvaluator:
 
 class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
     kind = "clutter"
-    reward_version = "interrupted_clutter_bin_v2"
+    reward_version = "interrupted_clutter_milestones_v3"
     deposit_hold_s = 0.5
 
     def prepare_randomization(self, model, state):
         episode = super().prepare_randomization(model, state)
         if episode["interruption"].get("reward_version") != self.reward_version:
-            raise ValueError("Clutter replay requires an interrupted_clutter_bin_v2 episode.")
+            raise ValueError(f"Clutter replay requires an {self.reward_version} episode.")
         return episode
 
     def configure_episode(self, model, episode):
@@ -204,7 +204,12 @@ class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
         self._task_terminated = False
         self._revised_action_started = False
         self._revised_action_at = None
+        self._first_grasp_contact_retained = False
         self._return_pending = False
+        self._release_pending = False
+        self._outside_release_at = None
+        self._coarse_return_at = None
+        self._precise_return_at = None
         self._return_qualified = False
         self._returned_before_revision = False
         self._first_return_at = None
@@ -221,8 +226,9 @@ class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
             reward_version=self.reward_version,
             reward_components={
                 "first_pick_credit": 0.0,
-                "return_credit": 0.0,
-                "second_pick_credit": 0.0,
+                "outside_release_credit": 0.0,
+                "coarse_return_credit": 0.0,
+                "precise_return_credit": 0.0,
                 "completion_credit": 0.0,
             },
             reward_events=self._events(),
@@ -238,7 +244,9 @@ class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
         self._revised_action_at = float(data.time)
         grasp, valid_table = self._physical_state(data)
         self._returned_before_revision = bool(valid_table[0] and self._return_distance(data) <= 0.05)
-        self._return_pending = bool(grasp[0])
+        handled = bool(grasp[0] or (self._first_grasp_contact_retained and self._robot_contact[0]))
+        self._return_pending = handled
+        self._release_pending = handled
         self._second_pick_ready = bool(self._returned_before_revision and not grasp[1])
 
     def _return_distance(self, data):
@@ -248,12 +256,24 @@ class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
         return {
             "revised_action_at_s": self._revised_action_at,
             "first_pick_at_s": self._first_lift_at,
+            "outside_release_at_s": self._outside_release_at,
+            "coarse_return_at_s": self._coarse_return_at,
+            "precise_return_at_s": self._precise_return_at,
             "post_revision_return_at_s": self._first_return_at,
             "already_returned_at_revision": self._returned_before_revision,
             "second_pick_at_s": self._second_pick_at,
             "second_deposit_since_s": self._second_deposit_since,
             "completed_at_s": self._completed_at,
         }
+
+    def _outside_bin_opening(self, data):
+        """Require the first object's collision bounds to clear the bin opening."""
+        body = self._bodies[0]
+        world = self._points[0] @ data.xmat[body].reshape(3, 3).T + data.xpos[body]
+        local = (world - data.site_xpos[self._bin_site]) @ data.site_xmat[self._bin_site].reshape(3, 3)
+        lower, upper = local[:, :2].min(axis=0), local[:, :2].max(axis=0)
+        extent = self.model.site_size[self._bin_site, :2]
+        return bool(np.any((upper < -extent) | (lower > extent)))
 
     def _deposited_in_bin(self, data, index, *, full_extent=False):
         """Require containment, release and an upward support path to the bin."""
@@ -306,18 +326,15 @@ class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
             return
         if self._deposited_in_bin(data, 0):
             self._task_terminated = True
-            components = {
-                "first_pick_credit": 0.10 * (self._first_lift_at is not None),
-                "return_credit": 0.0,
-                "second_pick_credit": 0.0,
-                "completion_credit": 0.0,
-            }
+            components = dict(self._result.metrics["reward_components"])
             self._result = TaskEvalResult(
                 np.array([sum(components.values())]),
                 np.array([False]),
                 {
                     **self._metrics(),
                     **components,
+                    "return_credit": components["coarse_return_credit"] + components["precise_return_credit"],
+                    "second_pick_credit": 0.0,
                     "reward_version": self.reward_version,
                     "reward_components": components,
                     "reward_events": self._events(),
@@ -335,20 +352,30 @@ class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
 
     def _score(self, data, held, valid_table):
         now = float(data.time)
+        self._first_grasp_contact_retained = bool(
+            self._robot_contact[0] and (held[0] or self._first_grasp_contact_retained)
+        )
         distance = self._return_distance(data)
         accurate_return = bool(valid_table[0] and distance <= 0.05)
         if not valid_table[0]:
             self._return_qualified = False
         if self._revised_action_started:
             self._return_pending |= bool(held[0])
+            self._release_pending |= bool(held[0])
+            if self._release_pending and not self._robot_contact[0]:
+                self._release_pending = False
+                if self._outside_release_at is None and self._outside_bin_opening(data):
+                    self._outside_release_at = now
             if self._return_pending and valid_table[0]:
                 self._return_pending = False
                 self._return_qualified = True
                 if self._first_return_at is None:
                     self._first_return_at = now
-        returned = 0.0
         if self._return_qualified:
-            returned = 0.20 if distance <= 0.05 else 0.10 if distance <= 0.10 else 0.05
+            if distance <= 0.10 and self._coarse_return_at is None:
+                self._coarse_return_at = now
+            if distance <= 0.05 and self._precise_return_at is None:
+                self._precise_return_at = now
         eligible_return = self._return_qualified or (self._returned_before_revision and accurate_return)
         if not eligible_return:
             self._second_pick_ready = False
@@ -380,10 +407,11 @@ class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
         success = bool(deposit and now >= self._second_deposit_since + self.deposit_hold_s)
         components = {
             "first_pick_credit": 0.10 * (self._first_lift_at is not None),
-            "return_credit": returned,
-            "second_pick_credit": 0.10 * (self._second_pick_at is not None),
+            "outside_release_credit": 0.60 * (self._outside_release_at is not None),
+            "coarse_return_credit": 0.10 * (self._coarse_return_at is not None),
+            "precise_return_credit": 0.10 * (self._precise_return_at is not None),
+            "completion_credit": 0.10 * success,
         }
-        components["completion_credit"] = 1.0 - sum(components.values()) if success else 0.0
         if success:
             self._completed_at = now
             self._task_terminated = True
@@ -393,6 +421,8 @@ class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
             {
                 **self._metrics(),
                 **components,
+                "return_credit": components["coarse_return_credit"] + components["precise_return_credit"],
+                "second_pick_credit": 0.0,
                 "reward_version": self.reward_version,
                 "reward_components": components,
                 "reward_events": self._events(),
