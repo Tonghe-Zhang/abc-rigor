@@ -209,6 +209,7 @@ def test_tongs_post_build_servo_and_delay_follow_physical_gripper(plugins, robot
     hw, tongs, _ = plugins
     env = tongs.TongsAbcEnv.__new__(tongs.TongsAbcEnv)
     env.physical_gripper, env.task_kwargs = robot, {}
+    env._hw_kwargs = {}
     env.task = SimpleNamespace(model=mujoco.MjModel.from_xml_string(station()))
     env._configure_gripper()
     for side in ("left", "right"):

@@ -1087,6 +1087,7 @@ class CapAbcEnv:
         # one-model hardware randomization: variant_cfg / environment_factory=partial(..., variant_cfg=) /
         # hardware_variant
         self._hw_kwargs = abc_hw.hw_kwargs(_ignored)
+        self.opts = abc_hw.linear_gripper_options(self._hw_kwargs, self.opts)
         self.variant = None
         self.physics_profile = resolve_physics_profile(physics_profile)
         self._physics_failure_snapshot = (

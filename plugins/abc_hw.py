@@ -358,6 +358,21 @@ def hw_kwargs(kwargs: dict) -> dict:
     return {k: kwargs[k] for k in HW_KEYS if kwargs.get(k) is not None}
 
 
+def linear_gripper_options(kwargs: dict, task_kwargs: dict) -> dict:
+    """Inherit the declared linear servo; explicit task options retain precedence."""
+    factory = kwargs.get("environment_factory")
+    cfg = factory.keywords.get("gripper_cfg") if isinstance(factory, functools.partial) else None
+    if cfg is None:
+        return dict(task_kwargs)
+    return {
+        "grip_kp": float(cfg.kp),
+        "grip_kv": float(cfg.kv),
+        "grip_force": float(cfg.force_limit),
+        "grip_delay_s": float(cfg.command_delay_s),
+        **task_kwargs,
+    }
+
+
 def next_seed(env, seed, randomize: bool) -> int:
     """Plugin ``reset`` seed rule, matching MuJoCoYAMEnv: an explicit seed is used; ``seed=None`` draws a fresh scene
     seed from the env's own generator (seeded by the construction seed, so a run is reproducible); ``randomize=False``
@@ -504,5 +519,5 @@ def camera_sizes(variant, default: tuple[int, int]) -> dict[str, tuple[int, int]
 
 
 __all__ = ["GRIP_DELAY_S", "GRIP_FORCE", "GRIP_KP", "GRIP_KV", "GripperDelay", "HW_KEYS", "hw_kwargs", "next_seed", "POLICY_CAMERAS", "set_gripper_servo", "camera_reference_xml", "camera_sizes", "compose", "configure_linear_arm_servos", "gripper_kind", "reference_xml",
-           "resolve_variant",
+           "linear_gripper_options", "resolve_variant",
            "standardize"]

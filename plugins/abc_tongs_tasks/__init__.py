@@ -722,8 +722,9 @@ class TongsAbcEnv:
             raise ValueError("crank hardware retains the original ABC gripper servo and has no fitted grip_* overrides")
         self.physical_gripper = kw["robot"] = robot
         if robot == "linear":
+            servo_options = abc_hw.linear_gripper_options(self._hw_kwargs, self.task_kwargs)
             for key, default in zip(servo_keys, (GRIP_KP, GRIP_KV, GRIP_FORCE, GRIP_DELAY_S), strict=True):
-                kw[key] = float(self.task_kwargs.get(key, default))
+                kw[key] = float(servo_options.get(key, default))
         _install_station_hook(self.variant, robot)
         _install_gripper_hook()
 
@@ -735,13 +736,14 @@ class TongsAbcEnv:
                 raise RuntimeError(f"expected 2 crank gripper actuators, got {gids}")
             delay = 0.0
         else:
+            servo_options = abc_hw.linear_gripper_options(self._hw_kwargs, self.task_kwargs)
             gids = _set_gripper_servo(
                 model,
-                float(self.task_kwargs.get("grip_kp", GRIP_KP)),
-                float(self.task_kwargs.get("grip_kv", GRIP_KV)),
-                float(self.task_kwargs.get("grip_force", GRIP_FORCE)),
+                float(servo_options.get("grip_kp", GRIP_KP)),
+                float(servo_options.get("grip_kv", GRIP_KV)),
+                float(servo_options.get("grip_force", GRIP_FORCE)),
             )
-            delay = float(self.task_kwargs.get("grip_delay_s", GRIP_DELAY_S))
+            delay = float(servo_options.get("grip_delay_s", GRIP_DELAY_S))
         self._gdelay = abc_hw.GripperDelay(gids, delay, float(model.opt.timestep))
 
     def _build(self, seed: int) -> None:
