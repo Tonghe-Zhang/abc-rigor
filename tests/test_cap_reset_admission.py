@@ -216,6 +216,25 @@ def test_reset_rejects_fixture_warning_before_scatter(cap_reset, monkeypatch):
     assert cap_reset.calls.evaluator == []
 
 
+def test_reset_classifies_exhausted_fixture_placement_as_sampling_failure(cap_reset, monkeypatch):
+    attempts = []
+
+    def place_fixture(model, data, rng, fixture):
+        attempts.append((fixture, rng.bit_generator.state))
+        return None
+
+    monkeypatch.setattr(cap_reset.cap, "place_fixture", place_fixture)
+    with pytest.raises(RandomizationSamplingError) as caught:
+        cap_reset.make_env(fixture="fixture")
+
+    assert str(caught.value) == (
+        "open_cap seed 15838: no back-edge spot for fixture 'fixture' clear of the arms"
+    )
+    assert attempts == [("fixture", np.random.default_rng([15838, 5522]).bit_generator.state)]
+    assert cap_reset.calls.scatter == []
+    assert cap_reset.calls.evaluator == []
+
+
 @pytest.mark.parametrize("layout_mode", ["scatter", "package"])
 def test_valid_reset_preserves_seed_prompt_and_dynamic_state(cap_reset, layout_mode):
     env = cap_reset.make_env(layout_mode=layout_mode)

@@ -1171,7 +1171,9 @@ class CapAbcEnv:
             if self.fixture_present:  # back edge, random y; then an obstacle the other groups scatter around
                 self.fixture_info = place_fixture(m, d, np.random.default_rng([seed, 5522]), fx)
                 if self.fixture_info is None:
-                    raise RuntimeError(f"open_cap seed {seed}: no back-edge spot for fixture {fx!r} clear of the arms")
+                    raise RandomizationSamplingError(
+                        f"open_cap seed {seed}: no back-edge spot for fixture {fx!r} clear of the arms"
+                    )
                 self._validate_reset_state(seed, "fixture placement")
             self.layout_info = layout.scatter(
                 m, d, np.random.default_rng([seed, 7741]), keep=(fx,) if self.fixture_present else ()
