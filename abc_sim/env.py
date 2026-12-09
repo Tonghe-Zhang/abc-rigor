@@ -20,6 +20,7 @@ from abc_sim.background import BackgroundConfig, BackgroundController, backgroun
 from abc_sim.config import RobotSystemConfig
 from abc_sim.physics import PhysicsProfile, apply_physics_profile, resolve_physics_profile
 from abc_sim.rendering.live import LiveRenderBackend, create_live_camera_provider
+from abc_sim.rendering.near_clip import configure_native_near_clip
 from abc_sim.task_eval import (
     PhysicsObservedTaskEvaluator,
     TaskEvalResult,
@@ -278,6 +279,7 @@ class MuJoCoYAMEnv(gym.Env):
 
         if self._render_cameras_flag:
             if self._camera_backend == "mujoco":
+                configure_native_near_clip(self.model)
                 self.renderer = mujoco.Renderer(
                     self.model,
                     height=self._camera_height,

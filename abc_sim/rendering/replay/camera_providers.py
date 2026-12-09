@@ -8,6 +8,7 @@ from typing import Literal
 
 import numpy as np
 
+from abc_sim.rendering.near_clip import configure_native_near_clip
 from abc_sim.rendering.replay.renderer import RendererWrapper, WarpReplayRuntime
 
 
@@ -167,6 +168,7 @@ class MujocoCameraProvider(CameraProvider):
 
         model.vis.global_.offwidth = max(model.vis.global_.offwidth, width)
         model.vis.global_.offheight = max(model.vis.global_.offheight, height)
+        configure_native_near_clip(model)
         self._renderer = renderer_cls(model, height=height, width=width)
         available_names = tuple(model.cam(i).name for i in range(model.ncam))
         if camera_names is None:

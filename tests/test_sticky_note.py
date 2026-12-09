@@ -145,6 +145,25 @@ def test_every_printed_instruction_fits_and_uses_the_declared_glyph_scale():
         assert np.any(np.max(pixels, axis=-1) < 20)
 
 
+def test_note_text_faces_robot_and_uses_centered_readable_layout():
+    for surface in ("table", "board"):
+        plan = sample_plan(19, {"surface": surface})
+        rotation = np.empty(9)
+        mujoco.mju_quat2Mat(rotation, np.asarray(plan["note_quaternion"]))
+        axes = rotation.reshape(3, 3)
+        # Screen right is robot-right (-Y); the top of table text points away (+X).
+        assert axes[1, 0] < -.98
+        up = np.array((1, 0, 0) if surface == "table" else (0, 0, 1))
+        assert axes[:, 1] @ up > .98
+    for command in command_catalog():
+        ink = np.max(note_pixels("yellow", command), axis=-1) < 32
+        y, x = np.nonzero(ink)
+        assert x.min() >= 24 and x.max() < 488
+        assert y.min() >= 24 and y.max() < 232
+        assert abs((x.min() + x.max()) / 2 - 255.5) < 3
+        assert abs((y.min() + y.max()) / 2 - 127.5) < 3
+
+
 def test_delivered_view_gate_top_wrong_color_replay_and_forgery():
     model, data, plan, evaluator = fixture_world()
     top = evaluator.capture_reading_evidence(model, data, ("top",), ((480, 640),))

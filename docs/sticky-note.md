@@ -30,8 +30,10 @@ The bounded score is:
 - `0.80 × execution_success`, requiring a completed read and subsequent
   manipulation of the named object.
 
-The 100 × 70 mm notes use 18-pixel font sizing with a measured 13-pixel capital
-height in the 512 × 256 texture; word wrapping uses measured text width.
+The 100 × 70 mm notes use 30-pixel font sizing with a measured 20-pixel capital
+height in the 512 × 256 texture. Word wrapping uses measured text width, and the
+text block is centered with at least 24 pixels of margin. Text runs horizontally
+from the robot's side of both reading surfaces.
 Table notes occupy the near table strip at world x = 0.36–0.40 m, entirely
 within the tabletop. Board notes occupy x = 0.62–0.65 m and z = 0.96–1.00 m,
 with horizontal centers near −0.14, 0 and +0.14 m along the board's own

@@ -15,8 +15,8 @@ import numpy as np
 TABLE_Z = 0.75
 NOTE_HALF = (0.050, 0.035)
 TEXTURE_SHAPE = (256, 512)
-NOTE_FONT_SIZE = 18
-NOTE_GLYPH_HEIGHT = 13
+NOTE_FONT_SIZE = 30
+NOTE_GLYPH_HEIGHT = 20
 NOTE_COLORS = ("blue", "yellow", "pink")
 RGB = {
     "red": (0.85, 0.12, 0.10),
@@ -141,10 +141,10 @@ def sample_plan(seed: int, request: dict | None = None) -> dict:
         float(np.cos(angle / 2) * np.sin(pitch / 2)),
         float(np.sin(angle / 2) * np.cos(pitch / 2)),
     ]
-    if surface == "board":
-        w, i, j, k = plan["note_quaternion"]
-        half = 2**-0.5
-        plan["note_quaternion"] = [(w + k) * half, (i - j) * half, (j + i) * half, (k - w) * half]
+    # Text runs left-to-right from the robot's side of either reading surface.
+    w, i, j, k = plan["note_quaternion"]
+    half = 2**-0.5
+    plan["note_quaternion"] = [(w + k) * half, (i - j) * half, (j + i) * half, (k - w) * half]
     spacing = 0.21 if surface == "table" else 0.14
     offsets = [y + float(geometry_rng.uniform(-0.01, 0.01)) for y in (-spacing, 0, spacing)]
     if surface == "board":
@@ -228,10 +228,12 @@ def note_pixels(color: str, command: Command) -> np.ndarray:
         else:
             lines.append(word)
     text = "\n".join(lines)
-    bounds = draw.multiline_textbbox((24, 24), text, font=font, spacing=10)
-    if bounds[2] > TEXTURE_SHAPE[1] - 24 or bounds[3] > TEXTURE_SHAPE[0] - 24:
+    bounds = draw.multiline_textbbox((0, 0), text, font=font, spacing=10)
+    width, height = bounds[2] - bounds[0], bounds[3] - bounds[1]
+    if width > TEXTURE_SHAPE[1] - 48 or height > TEXTURE_SHAPE[0] - 48:
         raise ValueError("Printed instruction exceeds the reserved note text area.")
-    draw.multiline_text((24, 24), text, font=font, fill=(12, 12, 12), spacing=10)
+    origin = ((TEXTURE_SHAPE[1] - width) // 2 - bounds[0], (TEXTURE_SHAPE[0] - height) // 2 - bounds[1])
+    draw.multiline_text(origin, text, font=font, fill=(12, 12, 12), spacing=10)
     return np.asarray(image)
 
 
