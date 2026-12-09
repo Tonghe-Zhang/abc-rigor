@@ -220,14 +220,9 @@ def note_pixels(color: str, command: Command) -> np.ndarray:
     image = Image.new("RGB", (TEXTURE_SHAPE[1], TEXTURE_SHAPE[0]), background)
     draw = ImageDraw.Draw(image)
     font = ImageFont.load_default(size=NOTE_FONT_SIZE)
-    lines = [""]
-    for word in command.text.split():
-        candidate = f"{lines[-1]} {word}".strip()
-        if font.getlength(candidate) <= TEXTURE_SHAPE[1] - 48:
-            lines[-1] = candidate
-        else:
-            lines.append(word)
-    text = "\n".join(lines)
+    # Keep the mover and complete destination phrase on separate lines.
+    mover_clause = f"Put the {OBJECTS[command.mover]}"
+    text = f"{mover_clause}\n{command.text[len(mover_clause) + 1:]}"
     bounds = draw.multiline_textbbox((0, 0), text, font=font, spacing=10)
     width, height = bounds[2] - bounds[0], bounds[3] - bounds[1]
     if width > TEXTURE_SHAPE[1] - 48 or height > TEXTURE_SHAPE[0] - 48:

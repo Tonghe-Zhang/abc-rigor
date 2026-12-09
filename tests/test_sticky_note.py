@@ -145,6 +145,30 @@ def test_every_printed_instruction_fits_and_uses_the_declared_glyph_scale():
         assert np.any(np.max(pixels, axis=-1) < 20)
 
 
+@pytest.mark.parametrize(
+    ("command", "expected_lines"),
+    [
+        (Command("pad", 2, 0), ("Put the green ball", "on the orange pad.")),
+        (Command("bin", 3, 1), ("Put the yellow cube", "in the black bin.")),
+        (Command("relative", 0, 0, "right"), ("Put the red cube", "to the right of the orange block.")),
+    ],
+)
+def test_printed_instruction_keeps_complete_mover_and_destination_clauses(monkeypatch, command, expected_lines):
+    from PIL import ImageDraw
+
+    drawn_text = []
+    original = ImageDraw.ImageDraw.multiline_text
+
+    def capture_text(draw, xy, text, *args, **kwargs):
+        drawn_text.append(text)
+        return original(draw, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "multiline_text", capture_text)
+    note_pixels("yellow", command)
+    assert drawn_text == ["\n".join(expected_lines)]
+    assert " ".join(drawn_text[0].splitlines()) == command.text
+
+
 def test_note_text_faces_robot_and_uses_centered_readable_layout():
     for surface in ("table", "board"):
         plan = sample_plan(19, {"surface": surface})
