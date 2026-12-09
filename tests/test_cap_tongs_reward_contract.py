@@ -7,6 +7,7 @@ import importlib.util
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import mujoco
 import numpy as np
@@ -337,7 +338,10 @@ class TongHistory:
         self.ev.robot_present = True
         self.ev._centre = lambda d, key: d.points[key].copy()
         self.ev._owners = lambda d: d.owners
-        self.ev.after_reset(self.model, self.data)
+        acquisition = SimpleNamespace(earned=False, reset=lambda d: None, observe=lambda d: None)
+        acquisition.metrics = lambda: {"functional_acquisition_earned": acquisition.earned}
+        with patch("abc_tongs_tasks.recep.FunctionalTongAcquisition", return_value=acquisition):
+            self.ev.after_reset(self.model, self.data)
         self.placed = set()
 
     def step(self, contacts=(), steps=1):
@@ -376,18 +380,18 @@ def test_tongs_normalized_first_lifts_current_placement_and_no_tool_bonus(tong_r
     h = TongHistory(cls, b, n)
     assert h.step().scalar_reward() == 0
     for k in range(n):
-        assert h.lift(k).scalar_reward() == pytest.approx((k + 0.5) / n)
-        assert h.lift(k).scalar_reward() == pytest.approx((k + 0.5) / n)
-        assert h.place(k).scalar_reward() == pytest.approx((k + 1) / n)
+        assert h.lift(k).scalar_reward() == pytest.approx(0.8 * (k + 0.5) / n)
+        assert h.lift(k).scalar_reward() == pytest.approx(0.8 * (k + 0.5) / n)
+        assert h.place(k).scalar_reward() == pytest.approx(0.8 * (k + 1) / n)
     assert h.ev.ever_success and not h.ev.terminated
     h.placed.remove("0")
     h.data.points["0"] = np.array([0.0, 0, 0.05])
     result = h.step([(b.BREAD0, b.ENV)])
-    assert result.scalar_reward() == pytest.approx(1 - 0.5 / n)
+    assert result.scalar_reward() == pytest.approx(0.8 - 0.4 / n)
     assert not result.scalar_success()
     assert not result.metrics["task_terminated"]
     components = result.metrics["reward_components"]
-    assert components == pytest.approx({"lift": 0.5, "placement": 0.5 - 0.5 / n})
+    assert components == pytest.approx({"acquisition": 0.0, "lift": 0.4, "placement": 0.4 - 0.4 / n})
     assert all(type(value) is float and np.isfinite(value) for value in components.values())
     assert sum(components.values()) == pytest.approx(result.scalar_reward())
 
@@ -402,19 +406,37 @@ def test_tongs_wrong_object_drop_and_hand_transfer_allow_target_recovery(tong_re
     # Direct-hand transport cannot become valid merely by handing it to the tongs in midair.
     h.data.points["1"][2] += 0.1
     h.step([(b.BREAD0 + 1, b.ROBOT["left"][1])])
-    assert h.lift(1).scalar_reward() == pytest.approx(0.5)
-    assert h.place(1).scalar_reward() == pytest.approx(0.5)
+    assert h.lift(1).scalar_reward() == pytest.approx(0.4)
+    assert h.place(1).scalar_reward() == pytest.approx(0.4)
     h.placed.remove("1")
     h.data.points["1"] = np.array([0.1, 0, 0.05])
     h.step([(b.BREAD0 + 1, b.ENV)])
-    assert h.lift(1).scalar_reward() == pytest.approx(0.75)
+    assert h.lift(1).scalar_reward() == pytest.approx(0.6)
     # A dropped genuine lift retains credit, but placement needs renewed transport provenance.
     h.data.points["1"][2] = 0.05
     h.step([(b.BREAD0 + 1, b.ENV)])
-    assert h.ev._reward() == pytest.approx(0.75)
+    assert h.ev._reward() == pytest.approx(0.6)
     h.lift(1)
-    assert h.place(1).scalar_reward() == pytest.approx(1)
+    assert h.place(1).scalar_reward() == pytest.approx(0.8)
     assert not h.ev.terminated
+
+
+def test_tongs_acquisition_component_combines_with_target_use_without_farming(tong_reward_class):
+    cls, pack = tong_reward_class
+    h = TongHistory(cls, pack, 1)
+    h.ev.acquisition.earned = True
+    assert h.step().scalar_reward() == pytest.approx(0.2)
+    assert h.lift().scalar_reward() == pytest.approx(0.6)
+    result = h.place()
+    assert result.scalar_reward() == pytest.approx(1)
+    assert result.metrics["functional_acquisition_earned"] is True
+    for _ in range(3):
+        assert h.step().scalar_reward() == pytest.approx(1)
+    h.placed.clear()
+    h.data.points["0"] = np.array([0, 0, 0.05])
+    result = h.step([(pack.BREAD0, pack.ENV)])
+    assert result.scalar_reward() == pytest.approx(0.6)
+    assert result.metrics["reward_components"]["acquisition"] == pytest.approx(0.2)
 
 
 @pytest.mark.parametrize("kind", ["tongs", "cap"])

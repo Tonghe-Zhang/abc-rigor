@@ -11,6 +11,22 @@ from abc_sim.task_eval.mug_tree_v2 import MugOnRackV2Evaluator
 from abc_sim.task_specs import get_task_spec
 
 
+class NoAcquisition:
+    """Keep hanging physics tests independent of the separately tested grasp observer."""
+
+    def __init__(self, model, bodies, *args):
+        self.eligible = np.zeros(len(bodies), dtype=bool)
+        self.holding_arm = np.full(len(bodies), -1)
+        self.visible = np.zeros((len(bodies), 2), dtype=bool)
+        self.dwell = np.zeros((len(bodies), 2))
+
+    def reset(self, data):
+        pass
+
+    def observe(self, data, elapsed):
+        pass
+
+
 class RectangularHandle:
     """Exact opening for the four-box physical ring used by these tests."""
 
@@ -75,6 +91,7 @@ class MugHangingV2Tests(unittest.TestCase):
         ]
         with (
             patch("abc_sim.task_eval.mug_tree_v2.measure_rack_pegs", return_value=pegs),
+            patch("abc_sim.task_eval.mug_tree_v2.MugGraspObserver", NoAcquisition),
             patch(
                 "abc_sim.task_eval.mug_tree_v2.measure_handle_aperture", side_effect=lambda *args: RectangularHandle()
             ),
@@ -117,16 +134,16 @@ class MugHangingV2Tests(unittest.TestCase):
         self.assertFalse(self.result().metrics["mug_threaded"].any())
 
     def test_half_second_dwell_and_independent_partial_reward(self):
-        self.assertEqual(self.hang().scalar_reward(), 0.5)
+        self.assertAlmostEqual(self.hang().scalar_reward(), 0.35)
         self.restart_observer()
         self.assertEqual(self.result().scalar_reward(), 0)
         self.assertEqual(self.advance(249).scalar_reward(), 0)
-        self.assertEqual(self.advance(3).scalar_reward(), 0.5)
-        self.assertEqual(self.hang(2, 2).scalar_reward(), 1)
+        self.assertAlmostEqual(self.advance(3).scalar_reward(), 0.35)
+        self.assertAlmostEqual(self.hang(2, 2).scalar_reward(), 0.7)
         self.assertTrue(self.result().scalar_success())
         self.move_mug(1, [0.3, 0.2, 0.029])
         result = self.advance(1)
-        self.assertEqual(result.scalar_reward(), 0.5)
+        self.assertAlmostEqual(result.scalar_reward(), 0.35)
         self.assertFalse(result.scalar_success())
         self.assertTrue(result.metrics["ever_success"][0])
 
@@ -136,12 +153,45 @@ class MugHangingV2Tests(unittest.TestCase):
             result = self.hang(count, count)
             self.assertEqual(result.metrics["num_active_mugs"][0], 3)
             self.assertEqual(result.metrics["num_mugs_hanging"][0], count)
-            self.assertAlmostEqual(result.scalar_reward(), count / 3)
+            self.assertAlmostEqual(result.scalar_reward(), 0.7 * count / 3)
             self.assertEqual(result.scalar_success(), count == 3)
         self.move_mug(3, [0.3, 0.6, 0.029])
         result = self.advance(1)
-        self.assertAlmostEqual(result.scalar_reward(), 2 / 3)
+        self.assertAlmostEqual(result.scalar_reward(), 0.7 * 2 / 3)
         self.assertFalse(result.scalar_success())
+
+    def test_retained_grasp_budget_unlocks_only_after_the_credited_mug_hangs(self):
+        self.setUp(mug_count=3)
+        self.evaluator._grasp.eligible[:] = [False, True, False]
+        result = self.advance(1)
+        self.assertAlmostEqual(result.scalar_reward(), 0.1)
+        self.assertEqual(result.metrics["mug_grasp_lock_index"][0], 1)
+        self.evaluator._grasp.eligible[:] = [True, False, False]
+        result = self.hang(1, 1)
+        self.assertEqual(result.metrics["num_mug_grasps_earned"][0], 1)
+        self.assertEqual(result.metrics["mug_grasp_lock_index"][0], 1)
+        self.evaluator._grasp.eligible[:] = False
+        result = self.hang(2, 2)
+        self.assertEqual(result.metrics["num_mug_grasps_earned"][0], 1)
+        self.assertEqual(result.metrics["mug_grasp_lock_index"][0], -1)
+        self.evaluator._grasp.eligible[:] = [False, False, True]
+        self.advance(1)
+        self.evaluator._grasp.eligible[:] = False
+        self.hang(3, 3)
+        self.move_mug(1, [0.3, 0.2, 0.029])
+        self.evaluator._grasp.eligible[:] = [True, False, False]
+        self.advance(1)
+        self.evaluator._grasp.eligible[:] = False
+        result = self.hang(1, 1)
+        self.assertAlmostEqual(result.scalar_reward(), 1.0)
+        self.assertEqual(result.metrics["num_mug_grasps_earned"][0], 3)
+        self.assertTrue(result.scalar_success())
+        self.move_mug(1, [0.3, 0.2, 0.029])
+        result = self.advance(1)
+        self.assertAlmostEqual(result.scalar_reward(), 0.3 + 0.7 * 2 / 3)
+        self.assertEqual(result.metrics["num_mug_grasps_earned"][0], 3)
+        self.restart_observer()
+        self.assertEqual(self.result().metrics["num_mug_grasps_earned"][0], 0)
 
     def test_resting_on_tree_without_threading_earns_zero(self):
         self.move_mug(1, [-0.07, 0.1, 0.579])
@@ -174,12 +224,12 @@ class MugHangingV2Tests(unittest.TestCase):
                 self.data.mocap_pos[arm] = [0, -0.0335, self.data.xpos[self.model.body("mug_1").id, 2]]
                 result = self.advance(1)
                 self.assertTrue(result.metrics["mug_touching_robot"][0, 0])
-                self.assertEqual(result.scalar_reward(), 0.5)
+                self.assertAlmostEqual(result.scalar_reward(), 0.35)
                 self.assertEqual(result.metrics["mug_settling_seconds"][0, 0], 0)
                 self.data.mocap_pos[arm] = [0, 1 if arm == 0 else -1, 1]
                 self.move_mug(1, [0, 0, 0.486])
-                self.assertEqual(self.advance(200).scalar_reward(), 0.5)
-                self.assertEqual(self.advance(400).scalar_reward(), 1)
+                self.assertAlmostEqual(self.advance(200).scalar_reward(), 0.35)
+                self.assertAlmostEqual(self.advance(400).scalar_reward(), 0.7)
 
     def test_either_gripper_touching_rack_removes_all_credit(self):
         self.hang()
@@ -193,7 +243,7 @@ class MugHangingV2Tests(unittest.TestCase):
                 np.testing.assert_array_equal(result.metrics["mug_settling_seconds"], 0)
                 self.data.mocap_pos[arm] = [0, 1 if arm == 0 else -1, 1]
                 self.assertEqual(self.advance(249).scalar_reward(), 0)
-                self.assertEqual(self.advance(4).scalar_reward(), 1)
+                self.assertAlmostEqual(self.advance(4).scalar_reward(), 0.7)
 
     def test_support_must_come_from_the_threaded_peg(self):
         self.hang()
@@ -223,14 +273,14 @@ class MugHangingV2Tests(unittest.TestCase):
         self.assertGreater(self.result().metrics["mug_settling_seconds"][0, 0], 0.29)
         self.move_mug(1, [0, 0.2, 0.486])
         self.assertEqual(self.advance(150).scalar_reward(), 0)
-        self.assertEqual(self.advance(450).scalar_reward(), 0.5)
+        self.assertAlmostEqual(self.advance(450).scalar_reward(), 0.35)
 
     def test_reads_do_not_advance_history_and_reset_clears_success(self):
         self.hang()
         result = self.result()
         result.reward[0] = -1
         result.metrics["mug_peg_settling_seconds"][:] = 100
-        self.assertEqual(self.result().scalar_reward(), 0.5)
+        self.assertAlmostEqual(self.result().scalar_reward(), 0.35)
         self.assertLess(self.result().metrics["mug_settling_seconds"][0, 0], 2)
         self.restart_observer()
         self.assertEqual(self.result().scalar_reward(), 0)
@@ -250,7 +300,7 @@ class MugHangingV2Tests(unittest.TestCase):
         mujoco.mj_forward(self.model, self.data)
         self.restart_observer()
         result = self.advance(600)
-        self.assertEqual(result.scalar_reward(), 0.5)
+        self.assertAlmostEqual(result.scalar_reward(), 0.35)
         self.assertTrue(result.metrics["mug_threaded"][0, 0])
 
     def test_requires_native_history_and_exactly_one_observation_per_tick(self):
@@ -302,7 +352,7 @@ class MugHangingAssetTests(unittest.TestCase):
             if data.time < 0.49:
                 self.assertEqual(evaluator.evaluate_model_data(model, data).scalar_reward(), 0)
         result = evaluator.evaluate_model_data(model, data)
-        self.assertEqual(result.scalar_reward(), 1)
+        self.assertAlmostEqual(result.scalar_reward(), 0.7)
         self.assertTrue(result.scalar_success())
         self.assertTrue(result.metrics["mug_threaded"][0, 0])
         self.assertTrue(result.metrics["mug_released"][0, 0])

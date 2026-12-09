@@ -9,8 +9,9 @@
     grip
 
 Gripper action follows abc_sim / deploy-anything: 1 = open, 0 = closed (scaled to the tongs-scene finger range).
-The registered task rewards each target's first genuine tongs lift (0.5/N, retained) and current valid placement
-(0.5/N). Incidents are nonpenalized and nonterminal; every episode has a finite time limit.
+The registered task rewards functional single-gripper tong acquisition (0.2, retained), each target's first genuine
+tongs lift (0.4/N, retained), and current valid placement (0.4/N). Incidents are nonpenalized and nonterminal;
+every episode has a finite time limit.
 Asset locations are configured at run time only (abc_sim.asset_source); nothing here names a bucket.
 The asset's crank option retains its i2rt meshes and 39.574 mm finger travel, with standard ABC crank servo gains
 and force limits. Camera preset selection does not replace that geometry.

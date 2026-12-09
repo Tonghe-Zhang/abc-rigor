@@ -9,6 +9,7 @@ import numpy as np
 
 from abc_sim.task_eval.base import TaskEvalResult
 from abc_sim.task_eval.contacts import subtree_geom_ids
+from abc_sim.task_eval.mug_acquisition import MugGraspObserver, SequentialMugGrasps
 from abc_sim.task_eval.mug_hanging_geometry import (
     measure_handle_aperture,
     measure_rack_pegs,
@@ -20,7 +21,7 @@ class MugOnRackV2Evaluator:
     """Score each mug after its threaded, released hang stays stable for 0.5 s."""
 
     evaluation_interval_steps = 1
-    revision = "abc-mug-hanging-v2"
+    revision = "abc-mug-hanging-v3-sequential-grasps"
     settling_seconds = 0.5
     max_linear_speed = 0.02
     max_angular_speed = 0.2
@@ -31,6 +32,8 @@ class MugOnRackV2Evaluator:
     def __init__(self, *, model, spec):
         self.model, self.spec = model, spec
         self.mug_names, _ = MugOnRackEvaluator._resolve_mug_qpos_addrs(model, r"mug_(\d+)_jnt")
+        if not 1 <= len(self.mug_names) <= 3:
+            raise ValueError("Sequential mug reward supports one to three active mugs.")
         self._bodies = np.array([model.body(name).id for name in self.mug_names])
         self._tree = model.body("mug_tree").id
         self._tree_geoms = subtree_geom_ids(model, self._tree)
@@ -53,6 +56,7 @@ class MugOnRackV2Evaluator:
             raise ValueError("Every measured peg must belong to the rack.")
         self._peg_indices = {peg.geom_id: index for index, peg in enumerate(self._pegs)}
         self._apertures = [measure_handle_aperture(model, geometry_data, int(body)) for body in self._bodies]
+        self._grasp = MugGraspObserver(model, self._bodies, self._apertures, self._weights, self._up)
         self.reset()
 
     def reset(self, *, nworld=1):
@@ -63,6 +67,7 @@ class MugOnRackV2Evaluator:
         self._previous_eligible = np.zeros_like(self._settling, dtype=bool)
         self._max_hanging = 0
         self._ever_success = False
+        self._grasp_ledger = SequentialMugGrasps(len(self._bodies))
 
     def configure_from_randomization(self, model, randomization):
         if model is not self.model:
@@ -72,6 +77,7 @@ class MugOnRackV2Evaluator:
         if model is not self.model:
             raise ValueError("Mug hanging observer model mismatch.")
         self._data, self._previous_time = data, float(data.time)
+        self._grasp.reset(data)
         self._observe(data, 0.0)
 
     def after_physics_step(self, model, data):
@@ -161,8 +167,12 @@ class MugOnRackV2Evaluator:
         success = num_hanging == len(self._bodies)
         self._max_hanging = max(self._max_hanging, num_hanging)
         self._ever_success |= success
+        self._grasp.observe(data, elapsed)
+        self._grasp_ledger.update(self._grasp.eligible, hanging)
+        grasp_reward = 0.1 * int(self._grasp_ledger.earned.sum())
+        hanging_reward = 0.7 * num_hanging / len(self._bodies)
         self._result = TaskEvalResult(
-            reward=np.array([num_hanging / len(self._bodies)]),
+            reward=np.array([grasp_reward + hanging_reward]),
             success=np.array([success]),
             metrics={
                 "evaluator_revision": self.revision,
@@ -171,6 +181,14 @@ class MugOnRackV2Evaluator:
                 "max_mugs_hanging_so_far": np.array([self._max_hanging]),
                 "mugs_hanging": [[name for name, qualified in zip(self.mug_names, hanging, strict=True) if qualified]],
                 "mug_names": self.mug_names.copy(),
+                "mug_grasp_eligible": self._grasp.eligible[None, :].copy(),
+                "mug_grasp_earned": self._grasp_ledger.earned[None, :].copy(),
+                "num_mug_grasps_earned": np.array([self._grasp_ledger.earned.sum()]),
+                "mug_grasp_lock_index": np.array([self._grasp_ledger.lock]),
+                "mug_grasp_holding_arm": self._grasp.holding_arm[None, :].copy(),
+                "mug_handle_visible_to_holding_wrist": self._grasp.visible[None, :, :].copy(),
+                "mug_grasp_dwell_seconds": self._grasp.dwell[None, :, :].copy(),
+                "reward_components": {"grasp": grasp_reward, "hanging": hanging_reward},
                 "mug_threaded": threaded.any(axis=1)[None, :],
                 "mug_threaded_pegs": threaded[None, :, :],
                 "mug_qualified_pegs": qualified_pegs[None, :, :],

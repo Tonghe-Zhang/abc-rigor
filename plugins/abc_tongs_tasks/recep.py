@@ -11,7 +11,8 @@ Per seed (own streams, independent of the pack's scene streams):
 Evaluator (TongPPEval) = the pack's bread -> bag tongs evaluator with the catalogue targets / distractors registered
 as extra
 "bread" keys (50+i): success = every target released inside the receptacle, resting, supported, carried with the tongs;
-Each target's first genuine tongs lift earns 0.5/N permanently; its current valid placement earns 0.5/N.
+A functional single-gripper tong acquisition earns 0.2 permanently. Each target's first genuine
+tongs lift earns 0.4/N permanently; its current valid placement earns 0.4/N.
 Wrong picks, drops and direct hand contact are recoverable incidents with no penalty or task termination.
 Pack modules are imported lazily (after the plugin's _use_pack("pick")).
 """
@@ -24,6 +25,8 @@ from copy import deepcopy
 
 import mujoco
 import numpy as np
+
+from abc_tongs_tasks.acquisition import FunctionalTongAcquisition
 
 P_DEST = {"bag": 0.5, "tray": 0.25, "bowl": 0.25}
 N_TARGETS = (1, 2, 3)
@@ -185,6 +188,8 @@ def _evaluator_class(BR):
             super()._bind_extra(m)
 
         def after_reset(self, m, d):
+            self.acquisition = FunctionalTongAcquisition(m)
+            self.acquisition.reset(d)
             super().after_reset(m, d)
             if not self.targets or len(set(self.targets)) != len(self.targets_cfg):
                 raise ValueError("tongs_pick_place requires all requested targets in the scene")
@@ -207,6 +212,7 @@ def _evaluator_class(BR):
             complete = all(self.credited.values())
             self.ever_success = ever_success or complete
             self.success_step = self.nstep if complete and not ever_success else success_step
+            self.acquisition.observe(d)
 
         def _extra_step(self, m, d):
             super()._extra_step(m, d)
@@ -226,7 +232,9 @@ def _evaluator_class(BR):
             return False
 
         def _reward(self):
-            return 0.5 * (sum(self.carried.values()) + sum(self.credited.values())) / len(self.targets)
+            return 0.2 * self.acquisition.earned + 0.4 * (
+                sum(self.carried.values()) + sum(self.credited.values())
+            ) / len(self.targets)
 
         def _stage(self):
             if all(self.credited.values()):
@@ -236,16 +244,19 @@ def _evaluator_class(BR):
         def _metrics(self):
             metrics = super()._metrics()
             metrics.update(
+                evaluator_revision="abc-tongs-pp-functional-acquisition-v1",
                 failed=False,
                 task_terminated=False,
                 failures=[],
                 incidents=list(self.failures),
                 lift_eligible=dict(self.lift_eligible),
                 reward_components=dict(
-                    lift=float(0.5 * sum(self.carried.values()) / len(self.targets)),
-                    placement=float(0.5 * sum(self.credited.values()) / len(self.targets)),
+                    acquisition=float(0.2 * self.acquisition.earned),
+                    lift=float(0.4 * sum(self.carried.values()) / len(self.targets)),
+                    placement=float(0.4 * sum(self.credited.values()) / len(self.targets)),
                 ),
             )
+            metrics.update(self.acquisition.metrics())
             return metrics
 
         def evaluate_model_data(self, m, d):

@@ -20,6 +20,7 @@ from abc_sim.task_eval.mug_hanging_geometry import (
     measure_rack_pegs,
 )
 from abc_sim.task_specs import get_task_spec
+from abc_sim.task_eval.mug_acquisition import WristHandleView
 
 # Interior handle points measured in the nominal assets, in local YZ meters.
 HANDLE_POINTS = {
@@ -137,6 +138,22 @@ class MugHangingGeometryTests(unittest.TestCase):
                             )
                             fits |= not penetrating and threaded(model, data, peg, aperture)
                     self.assertTrue(fits, "The sampled mug needs a collision-free, fully threaded placement.")
+                    view = WristHandleView(model, mug, aperture)
+                    # Reuse this realized scaled asset for an unobstructed pose
+                    # in each actual wrist camera; physics acquisition is tested
+                    # separately, so these are visibility interventions only.
+                    for camera_name in ("left", "right"):
+                        camera = model.camera(camera_name).id
+                        camera_rotation = data.cam_xmat[camera].reshape(3, 3)
+                        mug_rotation = camera_rotation[:, [2, 0, 1]]
+                        center = np.r_[aperture.x_faces.mean(), view.opening.mean(axis=0)]
+                        mujoco.mju_mat2Quat(quaternion, mug_rotation.ravel())
+                        data.qpos[address : address + 3] = (
+                            data.cam_xpos[camera] - 0.18 * camera_rotation[:, 2] - mug_rotation @ center
+                        )
+                        data.qpos[address + 3 : address + 7] = quaternion
+                        mujoco.mj_forward(model, data)
+                        self.assertTrue(view.visible(data, camera))
 
     def test_finite_threading_rejects_partial_tip_and_cup_body(self):
         model, data = model_for(0)
@@ -195,7 +212,9 @@ class MugHangingGeometryTests(unittest.TestCase):
                     self.assertEqual(env.evaluate_task().scalar_reward(), 0)
                     env.advance_physics(17)
                     self.assertEqual(env.evaluate_task().scalar_reward(), 0)
-                    self.assertEqual(env.evaluate_task().metrics["evaluator_revision"], "abc-mug-hanging-v2")
+                    self.assertEqual(
+                        env.evaluate_task().metrics["evaluator_revision"], "abc-mug-hanging-v3-sequential-grasps"
+                    )
             with self.assertRaisesRegex(NotImplementedError, "solved contacts"):
                 BatchedWarpYAMEnv(env, num_worlds=2, camera_height=8, camera_width=8)
         finally:
