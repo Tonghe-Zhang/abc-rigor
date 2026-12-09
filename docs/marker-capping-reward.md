@@ -1,6 +1,6 @@
 # Marker capping reward
 
-`rl_cap_marker` uses reward version `marker-cap-valid-progress-max-v2`.
+`rl_cap_marker` uses reward version `marker-cap-broad-approach-max-v3`.
 Its score is persistent progress within one episode:
 
 | Component | Credit | Qualification |
@@ -40,9 +40,17 @@ depth, 0.438 at half depth, and 0.579 at three-quarter depth.
 
 The approach candidate requires the writing end to face the mouth
 (`axis_cosine > 0.1`), nonpositive tip depth, and bounded object penetration.
-Proximity decays over 15 mm. Angular alignment decays with a 30° scale.
-The radial guidance width narrows to the actual collar clearance at the
-mouth. These are guidance scores; they do not establish insertion history.
+Outside-mouth proximity decays over **30 mm**, and approach angular alignment
+uses a **45° Gaussian scale**. The radial guidance width is
+`collar_clearance + 20 mm × (1 − exp(tip_depth / 5 mm))`, with nonpositive
+`tip_depth` outside the mouth. It narrows to the actual collar clearance at
+the mouth; the axial taper scale remains 5 mm. A centered, aligned tip 30 mm
+outside earns about 0.0574; at the mouth the ceiling remains 0.156.
+These are guidance scores; they do not establish insertion history.
+
+The legal insertion candidate retains its **30° angular scoring scale**.
+The broader approach does not alter the 20° directed insertion gate or any
+physical fit, crossing, penetration or seating condition.
 
 Insertion requires all of the following at the current physics tick:
 
@@ -87,7 +95,14 @@ placement events. Repeated score reads do not advance time or earn reward.
 An episode scorer reading the final task reward receives the retained score.
 Earlier records with `marker-cap-chamfer-continuity-v1` keep their original
 meaning: their partial approach and insertion component was instantaneous.
+Records with `marker-cap-valid-progress-max-v2` retain the same joint maximum
+semantics, with the earlier 15 mm axial decay, 30° approach angular scale and
+12 mm added radial funnel width. Version 3 changes only those three approach
+parameters. It retains the 20-second task duration, randomized yaw and spawn
+clearance.
 
 The CPU tests prescribe poses in the real MuJoCo geometry and contact solver,
 exercise selected actual physics steps, and check native reward routing.
 They do not establish policy success rates or production rollout outcomes.
+The broader approach is a reward-shaping change; a learning benefit has not
+been measured.

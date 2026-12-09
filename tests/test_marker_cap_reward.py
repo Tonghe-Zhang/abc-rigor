@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import mujoco
 import numpy as np
 import pytest
+
 from abc_sim.randomization.assets.marker_cap import make_object_model_xml, sample_design
 from abc_sim.task_eval.marker_cap import MarkerCapEvaluator
 
@@ -966,7 +967,7 @@ def test_reward_diagnostics_preserve_version_and_all_events_after_info_conversio
         fixture.table_pose()
         result = fixture.sample(fixture.placement_dwell_s + 2 * fixture.dt)
     raw = result.metrics
-    assert raw["reward_version"] == "marker-cap-valid-progress-max-v2"
+    assert raw["reward_version"] == "marker-cap-broad-approach-max-v3"
     assert raw["reward_events_version"] == 2
     assert raw["reward_event_log_version"] == 1
     assert isinstance(raw["reward_events"], dict)

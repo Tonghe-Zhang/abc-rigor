@@ -15,7 +15,7 @@ class MarkerCapEvaluator:
     """Track real pinch contacts, legal insertion, seating and released placement."""
 
     evaluation_interval_steps = 1
-    reward_version = "marker-cap-valid-progress-max-v2"
+    reward_version = "marker-cap-broad-approach-max-v3"
 
     def __init__(self, *, model, spec, seat_dwell_s=0.3, placement_dwell_s=0.3):
         if not np.isfinite([seat_dwell_s, placement_dwell_s]).all() or min(seat_dwell_s, placement_dwell_s) <= 0:
@@ -261,13 +261,14 @@ class MarkerCapEvaluator:
         insertion_eligible = bool(geometry_valid and self._entry_valid and tip[2] > 0)
         insertion = float(np.clip(tip[2] / self._depth, 0, 1)) if insertion_eligible else 0.0
         angle = float(np.arccos(np.clip(cosine, -1, 1)))
-        proximity = float(np.exp(-max(0.0, -tip[2]) / 0.015))
+        proximity = float(np.exp(-max(0.0, -tip[2]) / 0.030))
         alignment = float(np.exp(-((angle / np.deg2rad(30)) ** 2)))
         approach_eligible = bool(tip[2] <= 0 and cosine > 0.1 and penetration <= self.penetration_tolerance_m)
         if approach_eligible:
-            approach_width = clearance + 0.012 * (1 - np.exp(tip[2] / 0.005))
+            approach_width = clearance + 0.020 * (1 - np.exp(tip[2] / 0.005))
+            approach_alignment = float(np.exp(-((angle / np.deg2rad(45)) ** 2)))
             centering = float(np.exp(-((np.linalg.norm(tip[:2]) / approach_width) ** 2)))
-            current_cap_credit = 0.8 * 0.195 * proximity * alignment * centering
+            current_cap_credit = 0.8 * 0.195 * proximity * approach_alignment * centering
         elif insertion_eligible:
             centering = float(np.exp(-((collar_error / clearance) ** 2)))
             # Every legal mouth traversal exceeds the bounded approach stage.
