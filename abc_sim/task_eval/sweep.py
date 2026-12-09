@@ -35,8 +35,10 @@ def _quat_to_rotmat_batch(quat_batch: np.ndarray) -> np.ndarray:
     ).astype(np.float32)
 
 
-_DUSTPAN_CREDIT = 0.5
-_BIN_CREDIT = 0.5
+_TOOL_HANDLES = ("brush_handle_grip", "dustpan_handle_grip")
+_TOOL_CREDIT = 0.1
+_DUSTPAN_CREDIT = 0.4
+_BIN_CREDIT = 0.4
 _NO_ACTOR, _BRUSH, _GRIPPER = 0, 1, 2
 
 
@@ -53,8 +55,10 @@ def _named_geom_ids(model: mujoco.MjModel, geom_name: str) -> set[int]:
 
 
 class SweepAwayEvaluator:
-    """Retain one pan and one bin milestone per active scrap, each worth 0.5/N.
+    """Retain each tool-handle grasp and one pan and bin milestone per scrap.
 
+    Each named tool handle earns 0.1 once both fingers of one gripper contact it
+    together. Each active scrap earns 0.4/N for pan capture and 0.4/N for transfer.
     Pan capture requires a sustained brush arrival on the usable pan floor.
     Bin transfer requires retained tool-transport provenance and a settled,
     supported interior deposit. Hand manipulation invalidates current transport
@@ -117,6 +121,13 @@ class SweepAwayEvaluator:
         }
         self._pan_geom_ids = _body_geom_ids(model, "dustpan") - _named_geom_ids(model, "dustpan_handle_grip")
         self._trash_owner = {geom: index for index, geoms in enumerate(self._trash_geom_ids) for geom in geoms}
+        self._handle_owner = {
+            geom: index for index, name in enumerate(_TOOL_HANDLES) for geom in _named_geom_ids(model, name)
+        }
+        self._finger_pairs = [
+            (_body_geom_ids(model, f"{arm}_link_left_finger"), _body_geom_ids(model, f"{arm}_link_right_finger"))
+            for arm in ("left", "right")
+        ]
         self._trash_bodies = np.array([model.body(name).id for name in self.trash_names])
         self._pan_body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "dustpan")
         self._bin_body = model.body("bin_container").id
@@ -135,6 +146,7 @@ class SweepAwayEvaluator:
         self._brushed = np.zeros(shape, dtype=bool)
         self._pan_earned = np.zeros(shape, dtype=bool)
         self._bin_earned = np.zeros(shape, dtype=bool)
+        self._tools_grasped = np.zeros((self._nworld, len(_TOOL_HANDLES)), dtype=bool)
         self._arrival_valid = np.zeros(shape, dtype=bool)
         self._pan_dwell = np.zeros(shape)
         self._bin_dwell = np.zeros(shape)
@@ -286,6 +298,7 @@ class SweepAwayEvaluator:
         elapsed = self.model.opt.timestep if elapsed is None else elapsed
         count = len(self.trash_names)
         scraps: list[set[int]] = [set() for _ in range(count)]
+        handles: list[set[int]] = [set() for _ in _TOOL_HANDLES]
         pan_inside, pan_stable, bin_inside, bin_stable = self._placement(data)
         pan_load, bin_load = np.zeros(count), np.zeros(count)
         robot_load = np.zeros(count)
@@ -296,7 +309,12 @@ class SweepAwayEvaluator:
         for contact_index in range(data.ncon):
             contact = data.contact[contact_index]
             g1, g2 = int(contact.geom1), int(contact.geom2)
-            if g1 not in self._trash_owner and g2 not in self._trash_owner:
+            if (
+                g1 not in self._trash_owner
+                and g2 not in self._trash_owner
+                and g1 not in self._handle_owner
+                and g2 not in self._handle_owner
+            ):
                 continue
             mujoco.mj_contactForce(self.model, data, contact_index, force)
             if not np.isfinite(force).all():
@@ -304,6 +322,8 @@ class SweepAwayEvaluator:
             if contact.dist > 0 and np.linalg.norm(force[:3]) <= 1e-6:
                 continue
             for mine, other, sign in ((g1, g2, -1), (g2, g1, 1)):
+                if mine in self._handle_owner:
+                    handles[self._handle_owner[mine]].add(other)
                 if mine not in self._trash_owner:
                     continue
                 index = self._trash_owner[mine]
@@ -374,6 +394,9 @@ class SweepAwayEvaluator:
                 robot_transport_mask=self._robot_transport.copy(),
             )
             return
+        for index, touching in enumerate(handles):
+            if any(touching & left and touching & right for left, right in self._finger_pairs):
+                self._tools_grasped[0, index] = True
         arrived = pan_supported & ~self._pan_occupied[0]
         self._arrival_valid[0, arrived] = self._last_actor[0, arrived] == _BRUSH
         self._arrival_valid[0] &= pan_supported & ~blocked
@@ -602,7 +625,7 @@ class SweepAwayEvaluator:
         if staged:
             pan_milestones = (self._pan_earned & self._active_trash_mask).sum(axis=1)
             bin_milestones = (self._bin_earned & self._active_trash_mask).sum(axis=1)
-            reward = np.where(
+            reward = _TOOL_CREDIT * self._tools_grasped.sum(axis=1) + np.where(
                 active_count > 0, (_DUSTPAN_CREDIT * pan_milestones + _BIN_CREDIT * bin_milestones) / denom, 0.0
             )
             success = (active_count > 0) & (bin_milestones == active_count)
@@ -641,6 +664,8 @@ class SweepAwayEvaluator:
             "direct_robot_bin_mask": self._direct_robot_bin.copy(),
             "robot_transport_mask": self._robot_transport.copy(),
             "staged_reward": staged,
+            "tool_handles": list(_TOOL_HANDLES),
+            "tools_grasped": self._tools_grasped.copy(),
             "pan_milestone_mask": (self._pan_earned & self._active_trash_mask).copy(),
             "bin_milestone_mask": (self._bin_earned & self._active_trash_mask).copy(),
             "valid_transport_mask": brushed.copy(),

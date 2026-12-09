@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import mujoco
 import numpy as np
+
 from abc_sim.task_eval.sweep import SweepAwayEvaluator
 
 R = 0.01
@@ -32,11 +33,21 @@ def scene(count=4):
         <geom name="pan" type="box" size=".05 .05 .005" mass="1"/>
         <geom name="dustpan_handle_grip" type="box" size=".01 .01 .02" pos="0 -.1 .02"/>
       </body>
-      <body name="brush" mocap="true" pos="-1 0 .5">
+      <body name="brush" pos="-1 0 .5" gravcomp="1"><freejoint name="brush_joint"/>
         <geom name="brush_head" type="box" size=".02 .05 .005"/>
+        <geom name="brush_handle_grip" type="box" size=".01 .02 .01" pos="0 -.15 0"/>
       </body>
       <body name="left_link_left_finger" mocap="true" pos="-1 -.5 .5">
         <geom name="finger" type="box" size=".005 .005 .005"/>
+      </body>
+      <body name="left_link_right_finger" mocap="true" pos="-1 -.6 .5">
+        <geom name="left_right_finger" type="box" size=".005 .005 .005"/>
+      </body>
+      <body name="right_link_left_finger" mocap="true" pos="-1 -.7 .5">
+        <geom name="right_left_finger" type="box" size=".005 .005 .005"/>
+      </body>
+      <body name="right_link_right_finger" mocap="true" pos="-1 -.8 .5">
+        <geom name="right_right_finger" type="box" size=".005 .005 .005"/>
       </body>
       {scraps}
     </worldbody><equality><weld body1="dustpan"/><weld body1="bin_container"/></equality></mujoco>"""
@@ -58,6 +69,9 @@ class SweepStagedRewardTest(unittest.TestCase):
         self.poses.update(
             brush=[-1, 0, 0.5],
             left_link_left_finger=[-1, -0.5, 0.5],
+            left_link_right_finger=[-1, -0.6, 0.5],
+            right_link_left_finger=[-1, -0.7, 0.5],
+            right_link_right_finger=[-1, -0.8, 0.5],
             dustpan_jnt=PAN,
             bin_joint=[0.7, 0, 0.2],
         )
@@ -74,6 +88,8 @@ class SweepStagedRewardTest(unittest.TestCase):
         self.poses.update(poses)
         for _ in range(ticks):
             for name, xyz in self.poses.items():
+                if name == "brush":
+                    name = "brush_joint"
                 if name.endswith(("_jnt", "_joint")):
                     address = int(self.model.jnt_qposadr[self.model.joint(name).id])
                     self.data.qpos[address : address + 3] = xyz
@@ -108,44 +124,162 @@ class SweepStagedRewardTest(unittest.TestCase):
     def assert_reward(self, result, reward):
         self.assertAlmostEqual(result.scalar_reward(), reward, places=6)
 
-    def test_normalization_and_no_tool_bonus(self):
+    def fingers_away(self):
+        return {
+            f"{arm}_link_{finger}_finger": [-1, -0.5 - 0.1 * index, 0.5]
+            for index, (arm, finger) in enumerate(
+                (("left", "left"), ("left", "right"), ("right", "left"), ("right", "right"))
+            )
+        }
+
+    def pinch_poses(self, tool, hand="left"):
+        poses = self.fingers_away()
+        if tool == "brush":
+            poses["brush"] = [0.1, -0.35, 0.3]
+            center = np.asarray(poses["brush"]) + [0, -0.15, 0]
+        else:
+            center = PAN + [0, -0.1, 0.02]
+        poses[f"{hand}_link_left_finger"] = center - [0.0149, 0, 0]
+        poses[f"{hand}_link_right_finger"] = center + [0.0149, 0, 0]
+        return poses
+
+    def test_each_handle_can_be_pinched_by_either_hand(self):
+        for index, tool in enumerate(("brush", "dustpan")):
+            for hand in ("left", "right"):
+                with self.subTest(tool=tool, hand=hand):
+                    self.setUp()
+                    result = self.state(**self.pinch_poses(tool, hand))
+                    self.assert_reward(result, 0.1)
+                    expected = [[index == 0, index == 1]]
+                    self.assertEqual(result.metrics["tools_grasped"].tolist(), expected)
+                    self.assertEqual(result.metrics["tool_handles"], ["brush_handle_grip", "dustpan_handle_grip"])
+                    self.assertFalse(result.scalar_success())
+
+    def test_one_finger_or_split_hands_earn_no_tool_credit(self):
+        for tool in ("brush", "dustpan"):
+            for mode in ("one_finger", "split_hands", "sequential_fingers"):
+                with self.subTest(tool=tool, mode=mode):
+                    self.setUp()
+                    poses = self.pinch_poses(tool)
+                    right = poses["left_link_right_finger"]
+                    poses["left_link_right_finger"] = self.fingers_away()["left_link_right_finger"]
+                    if mode == "split_hands":
+                        poses["right_link_right_finger"] = right
+                    self.assert_reward(self.state(**poses), 0)
+                    if mode == "sequential_fingers":
+                        poses["left_link_left_finger"] = self.fingers_away()["left_link_left_finger"]
+                        poses["left_link_right_finger"] = right
+                        self.assert_reward(self.state(**poses), 0)
+
+    def test_pinching_tool_heads_earns_no_handle_credit(self):
+        for tool in ("brush", "dustpan"):
+            with self.subTest(tool=tool):
+                self.setUp()
+                poses = self.pinch_poses(tool)
+                center = np.asarray(poses["brush"]) if tool == "brush" else PAN
+                offset = 0.0249 if tool == "brush" else 0.0549
+                poses["left_link_left_finger"] = center - [offset, 0, 0]
+                poses["left_link_right_finger"] = center + [offset, 0, 0]
+                self.assert_reward(self.state(**poses), 0)
+                self.assertFalse(self.evaluator._tools_grasped.any())
+
+    def test_tool_credit_survives_release_and_cannot_be_farmed(self):
+        self.assert_reward(self.state(**self.pinch_poses("brush")), 0.1)
+        for hand in ("right", "left", "right"):
+            self.assert_reward(self.state(**self.fingers_away()), 0.1)
+            self.assert_reward(self.state(**self.pinch_poses("brush", hand)), 0.1)
+        self.assert_reward(self.state(**self.pinch_poses("dustpan")), 0.2)
+        for tool in ("brush", "dustpan"):
+            self.assert_reward(self.state(**self.pinch_poses(tool, "right")), 0.2)
+        result = self.state(**self.fingers_away())
+        self.assert_reward(result, 0.2)
+        result.metrics["tools_grasped"][:] = False
+        self.assertTrue(self.evaluator.evaluate_model_data(self.model, self.data).metrics["tools_grasped"].all())
+
+    def test_tools_and_all_scrap_milestones_total_one(self):
+        self.state(**self.pinch_poses("brush"))
+        self.assert_reward(self.state(**self.pinch_poses("dustpan", "right")), 0.2)
+        self.state(**self.fingers_away())
+        self.capture(1, -0.025)
+        self.assert_reward(self.capture(2, 0.025), 0.6)
+        self.settle(trash_1_jnt=BIN_POINT + [-0.025, 0, 0])
+        complete = self.settle(trash_2_jnt=BIN_POINT + [0.025, 0, 0])
+        self.assert_reward(complete, 1)
+        self.assertTrue(complete.scalar_success())
+        self.assert_reward(self.state(**self.pinch_poses("brush", "right")), 1)
+        self.assert_reward(self.settle(**self.fingers_away()), 1)
+
+    def test_reset_clears_tool_credit_and_cached_reads_do_not_award_it(self):
+        self.state(**self.pinch_poses("brush"))
+        self.assert_reward(self.state(**self.pinch_poses("dustpan")), 0.2)
+        self.state(**self.fingers_away())
+        self.evaluator.reset()
+        self.evaluator.set_active_trash_joints(["trash_1_jnt", "trash_2_jnt"])
+        self.evaluator.after_reset(self.model, self.data)
+        poses = self.pinch_poses("dustpan")
+        for name, xyz in poses.items():
+            self.data.mocap_pos[self.model.body_mocapid[self.model.body(name).id]] = xyz
+        mujoco.mj_forward(self.model, self.data)
+        for _ in range(3):
+            result = self.evaluator.evaluate_model_data(self.model, self.data)
+            self.assert_reward(result, 0)
+            self.assertFalse(result.metrics["tools_grasped"].any())
+        self.assert_reward(self.state(**self.pinch_poses("dustpan")), 0.1)
+
+    def test_terminal_deposit_retains_prior_tool_credit_and_preempts_new_grasp(self):
+        self.assert_reward(self.state(**self.pinch_poses("brush")), 0.1)
+        self.state(**self.fingers_away())
+        self.capture()
+        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT + [0.025, 0, 0]), 0.5)
+        self.robot_pickup(2)
+        poses = self.pinch_poses("dustpan")
+        poses["trash_2_jnt"] = BIN_POINT - [0.025, 0, 0]
+        result = self.state(**poses)
+        self.assertTrue(result.metrics["task_terminated"][0])
+        self.assert_reward(result, 0.5)
+        self.assertEqual(result.metrics["tools_grasped"].tolist(), [[True, False]])
+        baseline = result.to_info()
+        self.assert_reward(self.settle(**self.pinch_poses("dustpan", "right")), 0.5)
+        self.assertEqual(self.evaluator.evaluate_model_data(self.model, self.data).to_info(), baseline)
+
+    def test_scrap_normalization_without_tool_grasps(self):
         for count in (2, 3, 4):
             with self.subTest(count=count):
                 self.setUp()
                 self.use_evaluator(count)
                 result = self.capture()
-                self.assert_reward(result, 0.5 / count)
+                self.assert_reward(result, 0.4 / count)
                 result = self.settle(trash_1_jnt=BIN_POINT)
-                self.assert_reward(result, 1.0 / count)
-                self.assert_reward(self.settle(), 1.0 / count)
+                self.assert_reward(result, 0.8 / count)
+                self.assert_reward(self.settle(), 0.8 / count)
                 self.assertFalse(result.scalar_success())
 
     def test_full_sweep_adds_pan_and_bin_credit(self):
         self.capture(1, -0.025)
-        self.assert_reward(self.capture(2, 0.025), 0.5)
-        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT + [-0.025, 0, 0]), 0.75)
+        self.assert_reward(self.capture(2, 0.025), 0.4)
+        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT + [-0.025, 0, 0]), 0.6)
         complete = self.settle(trash_2_jnt=BIN_POINT + [0.025, 0, 0])
-        self.assert_reward(complete, 1.0)
+        self.assert_reward(complete, 0.8)
         self.assertTrue(complete.scalar_success())
-        self.assert_reward(self.settle(trash_1_jnt=[0, 0.2, R]), 1.0)
+        self.assert_reward(self.settle(trash_1_jnt=[0, 0.2, R]), 0.8)
 
     def test_earned_credit_survives_drops_and_hand_mistakes(self):
         self.capture()
         dropped = self.settle(trash_1_jnt=[0.1, 0, R - 0.0001])
-        self.assert_reward(dropped, 0.25)
+        self.assert_reward(dropped, 0.2)
         carried = self.state(trash_2_jnt=[0, 0.3, 0.2], left_link_left_finger=[0, 0.3, 0.2149])
-        self.assert_reward(carried, 0.25)
+        self.assert_reward(carried, 0.2)
         self.assertFalse(carried.metrics["ever_failed"][0])
         self.assertFalse(carried.metrics["valid_transport_mask"][0, 0])
 
     def test_hand_transport_cannot_launder_an_old_pan_milestone(self):
         self.capture()
         self.state(trash_1_jnt=[0.5, 0, 0.3], left_link_left_finger=[0.5, 0, 0.3149])
-        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT, left_link_left_finger=[-1, -0.5, 0.5]), 0.25)
+        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT, left_link_left_finger=[-1, -0.5, 0.5]), 0.2)
         self.assertFalse(self.evaluator._bin_earned.any())
         self.state(trash_1_jnt=[0.1, 0, R - 0.0001])
-        self.assert_reward(self.capture(), 0.25)
-        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT), 0.5)
+        self.assert_reward(self.capture(), 0.2)
+        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT), 0.4)
 
     def test_hand_placement_then_brush_tap_is_not_a_fresh_arrival(self):
         scrap = on_pan()
@@ -156,7 +290,7 @@ class SweepStagedRewardTest(unittest.TestCase):
     def test_dropped_scrap_requires_a_new_pan_capture_before_bin_credit(self):
         self.capture()
         self.settle(trash_1_jnt=[0.1, 0, R - 0.0001])
-        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT), 0.25)
+        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT), 0.2)
 
     def test_contact_chains_are_order_independent(self):
         for order in permutations(range(1, 4)):
@@ -166,7 +300,7 @@ class SweepStagedRewardTest(unittest.TestCase):
                 points = [on_pan(-0.0199 + i * 0.0199) for i in range(3)]
                 poses = {f"trash_{index}_jnt": point for index, point in zip(order, points, strict=True)}
                 self.state(**poses, brush=brushing(points[0]))
-                self.assert_reward(self.settle(brush=[-1, 0, 0.5]), 0.5)
+                self.assert_reward(self.settle(brush=[-1, 0, 0.5]), 0.4)
 
     def test_inactive_scraps_earn_no_credit(self):
         self.assert_reward(self.capture(4), 0)
@@ -176,21 +310,21 @@ class SweepStagedRewardTest(unittest.TestCase):
         self.assert_reward(self.settle(trash_1_jnt=BIN_POINT), 0)
 
     def test_direct_robot_deposit_terminates_and_retains_prior_reward(self):
-        self.assert_reward(self.capture(), 0.25)
-        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT + [0.025, 0, 0]), 0.5)
+        self.assert_reward(self.capture(), 0.2)
+        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT + [0.025, 0, 0]), 0.4)
         carried = self.robot_pickup(2)
-        self.assert_reward(carried, 0.5)
+        self.assert_reward(carried, 0.4)
         self.assertFalse(carried.metrics.get("task_terminated", [False])[0])
         terminal = self.state(trash_2_jnt=BIN_POINT - [0.025, 0, 0], left_link_left_finger=[-1, -0.5, 0.5])
         self.assertTrue(terminal.metrics.get("task_terminated", [False])[0])
         self.assertTrue(terminal.metrics["ever_failed"][0])
         self.assertFalse(terminal.scalar_success())
-        self.assert_reward(terminal, 0.5)
+        self.assert_reward(terminal, 0.4)
         self.assertEqual(terminal.metrics["bin_milestone_mask"].tolist(), [[True, False, False, False]])
         info = terminal.to_info(squeeze=True)
         self.assertIs(info["task_terminated"], True)
         self.assertIs(info["success"], False)
-        self.assertEqual(info["reward"], 0.5)
+        self.assertAlmostEqual(info["reward"], 0.4)
         self.assertEqual(info["terminal_reason"], "direct_robot_bin_deposit")
         self.assertEqual(info["direct_robot_bin_mask"], [False, True, False, False])
         self.assertEqual(info["trash_in_bin_mask"], [True, True, False, False])
@@ -206,11 +340,11 @@ class SweepStagedRewardTest(unittest.TestCase):
             )
 
     def test_hand_pickup_after_pan_capture_cannot_earn_bin_credit(self):
-        self.assert_reward(self.capture(), 0.25)
+        self.assert_reward(self.capture(), 0.2)
         self.robot_pickup()
         result = self.state(trash_1_jnt=BIN_POINT, left_link_left_finger=[-1, -0.5, 0.5])
         self.assertTrue(result.metrics["task_terminated"][0])
-        self.assert_reward(result, 0.25)
+        self.assert_reward(result, 0.2)
         self.assertFalse(result.scalar_success())
 
     def test_robot_pickup_brief_pan_brushing_cannot_wash_transport_history(self):
@@ -230,9 +364,9 @@ class SweepStagedRewardTest(unittest.TestCase):
             trash_1_jnt=[0.1, 0, R - 0.0001],
             left_link_left_finger=[-1, -0.5, 0.5],
         )
-        self.assert_reward(self.capture(), 0.25)
+        self.assert_reward(self.capture(), 0.2)
         result = self.settle(trash_1_jnt=BIN_POINT)
-        self.assert_reward(result, 0.5)
+        self.assert_reward(result, 0.4)
         self.assertFalse(result.metrics["task_terminated"][0])
 
     def test_incidental_supported_hand_touch_does_not_latch_robot_transport(self):
@@ -251,7 +385,7 @@ class SweepStagedRewardTest(unittest.TestCase):
                 )
                 self.capture()
                 result = self.settle(trash_1_jnt=BIN_POINT)
-                self.assert_reward(result, 0.5)
+                self.assert_reward(result, 0.4)
                 self.assertFalse(result.metrics["task_terminated"][0])
 
     def test_pickup_and_unsupported_bin_hover_do_not_terminate(self):
@@ -287,7 +421,7 @@ class SweepStagedRewardTest(unittest.TestCase):
         self.capture(1, -0.025)
         self.capture(2, 0.025)
         result = self.settle(trash_1_jnt=BIN_POINT, trash_2_jnt=BIN_POINT + [0, 0, 0.0199])
-        self.assert_reward(result, 1)
+        self.assert_reward(result, 0.8)
         self.assertTrue(result.scalar_success())
 
     def test_a_loaded_pan_uses_relative_motion(self):
@@ -307,11 +441,11 @@ class SweepStagedRewardTest(unittest.TestCase):
     def test_pan_and_bin_need_sustained_supported_placement(self):
         self.assert_reward(self.state(trash_1_jnt=on_pan(), brush=brushing(on_pan())), 0)
         self.assert_reward(self.settle(trash_1_jnt=[0.3, 0, 0.2], brush=[-1, 0, 0.5]), 0)
-        self.assert_reward(self.capture(), 0.25)
-        self.assert_reward(self.state(trash_1_jnt=BIN_POINT), 0.25)
-        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT + [0, 0, 0.07]), 0.25)
-        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT + [0.087, 0, 0]), 0.25)
-        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT), 0.5)
+        self.assert_reward(self.capture(), 0.2)
+        self.assert_reward(self.state(trash_1_jnt=BIN_POINT), 0.2)
+        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT + [0, 0, 0.07]), 0.2)
+        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT + [0.087, 0, 0]), 0.2)
+        self.assert_reward(self.settle(trash_1_jnt=BIN_POINT), 0.4)
 
     def test_handle_underside_and_exterior_contacts_do_not_capture(self):
         for point in (PAN + [0, -0.1, 0.05], PAN + [0, 0, -0.0149], PAN + [0.0599, 0, 0]):
@@ -321,7 +455,7 @@ class SweepStagedRewardTest(unittest.TestCase):
                 self.assert_reward(self.settle(brush=[-1, 0, 0.5]), 0)
 
     def test_valid_supported_overhang_is_allowed(self):
-        self.assert_reward(self.capture(dx=0.048), 0.25)
+        self.assert_reward(self.capture(dx=0.048), 0.2)
 
     def test_native_reads_are_cached_and_return_detached_metrics(self):
         result = self.capture()
@@ -336,6 +470,8 @@ class SweepStagedRewardTest(unittest.TestCase):
         with self.assertRaisesRegex(NotImplementedError, "contact history"):
             self.evaluator.evaluate_qpos_batch(self.data.qpos[None, :])
         self.use_evaluator(2, staged_reward=False)
+        self.assert_reward(self.state(**self.pinch_poses("brush")), 0)
+        self.assert_reward(self.state(**self.pinch_poses("dustpan")), 0)
         self.state(trash_1_jnt=BIN_POINT)
         result = self.evaluator.evaluate_qpos_batch(self.data.qpos[None, :])
         self.assert_reward(result, 0.5)
