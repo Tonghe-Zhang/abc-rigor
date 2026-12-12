@@ -446,6 +446,8 @@ def _install_fast_hook(fast) -> None:
     def add(spec, *a, **k):
         out = orig(spec, *a, **k)
         if fast:
+            env_over = k.get("env_over", a[5] if len(a) > 5 else None)
+            F.orient_oval_heads(spec, out[0], env_over)
             F.rigidify_heads(spec)
         finish_steel_tongs(spec, out[0], rigid=bool(fast))
         return out

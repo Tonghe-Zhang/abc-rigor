@@ -27,6 +27,109 @@ import mujoco
 import numpy as np
 
 
+def _face_opposed_sections(
+    points: np.ndarray, side: int, curvature: float, half_width: float
+) -> np.ndarray:
+    """Turn leaf cross-sections so their thickness follows the closing direction.
+
+    The source leaf has its width along Y and thickness along Z. Undo its
+    circular centreline bend, rotate each section about its own centreline,
+    then restore the bend and the configured transverse paddle width. This
+    retains the attachment centreline, rake and longitudinal curvature.
+    """
+    points = np.asarray(points, dtype=float)
+    if points.ndim != 2 or points.shape[1] != 3 or not np.isfinite(points).all():
+        raise ValueError("head vertices must be finite XYZ points")
+    if side not in (-1, 1) or not np.isfinite(curvature):
+        raise ValueError("head side and curvature are invalid")
+    if not np.isfinite(half_width) or half_width <= 0:
+        raise ValueError("head half-width must be finite and positive")
+    straight = points.copy()
+    if curvature != 0:
+        radial = 1.0 + curvature * side * points[:, 1]
+        if np.any(radial <= 0):
+            raise ValueError("head bend must remain inside its invertible circular arc")
+        straight[:, 0] = np.arctan2(curvature * points[:, 0], radial) / curvature
+        straight[:, 1] = side * (
+            np.hypot(curvature * points[:, 0], radial) - 1.0
+        ) / curvature
+
+    order = np.argsort(straight[:, 0])
+    sections = np.split(order, np.flatnonzero(np.diff(straight[order, 0]) > 1e-8) + 1)
+    if len(sections) < 7 or len({len(section) for section in sections}) != 1:
+        raise ValueError("expected uniform vertex grids along the oval leaf")
+    corrected = straight.copy()
+    for section in sections:
+        lateral = straight[section, 1]
+        centre = 0.5 * (float(lateral.min()) + float(lateral.max()))
+        corrected[section, 1] = centre + side * straight[section, 2]
+        corrected[section, 2] = -side * (lateral - centre)
+    source_half_width = np.max(np.abs(corrected[:, 2]))
+    if source_half_width <= 0:
+        raise ValueError("oval head must have a nonzero transverse width")
+    corrected[:, 2] *= half_width / source_half_width
+
+    if curvature != 0:
+        angle = curvature * corrected[:, 0]
+        outward = side * corrected[:, 1].copy()
+        corrected[:, 0] = np.sin(angle) / curvature + outward * np.sin(angle)
+        corrected[:, 1] = side * (
+            -(1.0 - np.cos(angle)) / curvature + outward * np.cos(angle)
+        )
+    return corrected
+
+
+def orient_oval_heads(spec: mujoco.MjSpec, params: dict, env_over: dict | None = None) -> dict:
+    """Orient both oval leaves face-to-face before converting them to rigid heads."""
+    if params["variant"]["family"] != "oval":
+        return {}
+    env = {**params["env"], **(env_over or {})}
+    length = float(env["TONGS_HEAD_L"])
+    if not np.isfinite(length) or length <= 0:
+        raise ValueError("oval head length must be finite and positive")
+    curvature = np.deg2rad(float(env["TONGS_HEAD_BEND_DEG"])) / length
+    # The pack declares this transverse paddle dimension independently of the
+    # gap between the jaws. Its leaf builder uses the gap to limit Y instead.
+    half_width = float(env.get("TONGS_PW", 0.018))
+    stats = {}
+    for side, sign in (("L", 1), ("R", -1)):
+        flex = spec.flex(f"tongs_fh{side}_flex")
+        if flex is None or flex.dim != 3:
+            raise ValueError(f"missing tetrahedral oval head {side}")
+        names = list(flex.vertbody)
+        host = spec.body(f"tongs_fh{side}_h")
+        local = np.asarray(flex.vert, dtype=float).reshape(-1, 3).copy()
+        points = local.copy()
+        bodies = {}
+        for i, name in enumerate(names):
+            if name == host.name:
+                continue
+            body = spec.body(name)
+            if (
+                body.parent.name != host.name
+                or len(body.bodies)
+                or not np.array_equal(body.quat, [1, 0, 0, 0])
+                or np.any(local[i] != 0)
+                or name in bodies
+            ):
+                raise ValueError(f"unexpected oval flex vertex body {name}")
+            bodies[name] = body
+            points[i] += body.pos
+        corrected = _face_opposed_sections(points, sign, curvature, half_width)
+        for i, name in enumerate(names):
+            if name == host.name:
+                local[i] = corrected[i]
+            else:
+                bodies[name].pos = corrected[i]
+        flex.vert = local.ravel().tolist()
+        stats[flex.name] = {
+            "vertices": len(points),
+            "before_extent": np.ptp(points, axis=0).tolist(),
+            "after_extent": np.ptp(corrected, axis=0).tolist(),
+        }
+    return stats
+
+
 def _boundary_faces(elem: np.ndarray, pts: np.ndarray) -> np.ndarray:
     """Outward-oriented boundary triangles of a tet mesh (faces used by exactly one tet)."""
     cnt: dict = {}
