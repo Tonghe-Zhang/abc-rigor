@@ -48,9 +48,17 @@ class CapHistory:
         )
         objects = "".join(
             f'<body name="obj_jar{i}" pos="{i * 0.2} 0 .08"><freejoint/>'
-            f'<geom name="jar{i}" type="cylinder" size=".03 .05" mass=".1"/></body>'
+            f'<geom name="jar{i}" type="cylinder" size=".03 .05" mass=".1"/>'
+            f'<geom name="ridge{i}" type="box" pos=".03 0 .05" size=".002 .002 .002" priority="2"/>'
+            '</body>'
             f'<body name="lid{i}" pos="{i * 0.2} 0 .14"><freejoint/>'
-            f'<geom name="lid{i}" type="cylinder" size=".03 .01" mass=".02"/></body>'
+            f'<geom name="lid{i}" type="cylinder" size=".03 .01" mass=".02"/>'
+            f'<geom name="lug{i}" type="box" pos=".03 0 -.01" size=".002 .002 .002" priority="2"/>'
+            f'<geom name="lid{i}_skirt0" type="box" pos=".032 0 -.01" size=".001 .032 .01"/>'
+            f'<geom name="lid{i}_skirt1" type="box" pos="-.032 0 -.01" size=".001 .032 .01"/>'
+            f'<geom name="lid{i}_skirt2" type="box" pos="0 .032 -.01" size=".032 .001 .01"/>'
+            f'<geom name="lid{i}_skirt3" type="box" pos="0 -.032 -.01" size=".032 .001 .01"/>'
+            '</body>'
             for i in range(n + 1)
         )
         self.model = mujoco.MjModel.from_xml_string(
@@ -124,7 +132,7 @@ class CapHistory:
 
     def grasp(self, index=0):
         return [
-            (f"jar{index}", f"lid{index}"),
+            (f"ridge{index}", f"lug{index}"),
             (f"lid{index}", "left_left"),
             (f"lid{index}", "left_right"),
             (f"jar{index}", "right_left"),
@@ -158,7 +166,7 @@ def test_cap_approved_weights_release_requirements_and_retention(plugins, monkey
     assert h.step().scalar_reward() == pytest.approx(1)
 
 
-def test_cap_twist_requires_consecutive_engagement_and_cannot_be_farmed(plugins, monkeypatch):
+def test_cap_twist_requires_thread_engagement_and_cannot_be_farmed(plugins, monkeypatch):
     cap, _ = plugins
     h = CapHistory(cap, monkeypatch)
     h.step(h.grasp())
@@ -175,9 +183,12 @@ def test_cap_twist_requires_consecutive_engagement_and_cannot_be_farmed(plugins,
         h.rotate(0, 93, 47)
         h.step(h.grasp())
     assert h.ev.progress_of(0) == pytest.approx(0.5)
-    # Rotation in a contact gap and the first re-engaged observation are excluded.
+    # Off-thread rotation and the first re-engaged observation are excluded.
+    lid = h.ev.cs[0]["lid_bid"]
+    h.data.xpos[lid, 2] += 0.0045
     h.rotate(0, 140, 47)
     h.step()
+    h.data.xpos[lid, 2] -= 0.0045
     h.rotate(0, 170, 47)
     h.step(h.grasp())
     assert h.ev.progress_of(0) == pytest.approx(0.5)
@@ -231,6 +242,7 @@ def test_cap_other_hand_hold_is_simultaneous_and_initial_release_is_zero(plugins
 def test_cap_wrong_container_and_tipping_do_not_poison_multitarget_progress(plugins, monkeypatch):
     cap, _ = plugins
     h = CapHistory(cap, monkeypatch, n=2)
+    h.step(h.grasp(2))
     h.lift_lid(2)
     h.step(steps=5)
     assert h.ev.failures and not h.ev.terminated

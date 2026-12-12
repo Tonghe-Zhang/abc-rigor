@@ -14,8 +14,8 @@ Actions / state are in dataset units (the recorded YAM episode, replay.npz): q +
 
     0.05  target lid pinched (both pads of one gripper on it)                                   latched
     0.05  target container held by the OTHER gripper                                            latched
-    0.50  genuine relative unscrewing while the cap is attached, normalized by its audited free angle
-    0.10  lid unmounted: no lid-container contact for 0.1 s and lid >= 5 mm off its seat          latched
+    0.50  opening: signed unscrewing shapes progress; verified cap removal completes it
+    0.10  lid removed: its opening rim clears the neck, with no container contact for 0.1 s     latched
     0.20  opened bottle released upright, still and table-supported for 0.2 s                    latched
     0.10  detached lid released safely and still for 0.2 s (table support; tethered caps excepted)
 
@@ -490,7 +490,7 @@ def phrase(items: list[dict], k: int) -> str:
 
 # ======================================================================================================== evaluator
 class CapEvaluator:
-    """Track attached unscrewing and retained opening/release milestones, averaged across named targets."""
+    """Track signed unscrewing within the thread envelope and retained milestones."""
 
     def __init__(self, m: mujoco.MjModel, cs: list[dict], targets, table_z: float):
         targets = [int(t) for t in np.atleast_1d(targets)]
@@ -499,28 +499,105 @@ class CapEvaluator:
         if any(not np.isfinite(c["free_deg"]) or c["free_deg"] <= TWIST_DEADBAND_DEG for c in cs):
             raise ValueError("open_cap: audited free angles must exceed the twist deadband")
         self.cs, self.targets, self.table_z = cs, targets, float(table_z)
-        self.target = targets[0]  # back-compat (k = 1 callers)
+        self.target = targets[0]                 # back-compat (k = 1 callers)
         names = [m.body(b).name for b in range(m.nbody)]
         self.robot = np.array([n.startswith(("left_", "right_", "pad_left", "pad_right")) for n in names])
-        self.pads = {
-            arm: {m.body(f"pad_{arm}_tip_left").id, m.body(f"pad_{arm}_tip_right").id} for arm in ("left", "right")
-        }
+        self.pads = {arm: {m.body(f"pad_{arm}_tip_left").id, m.body(f"pad_{arm}_tip_right").id}
+                     for arm in ("left", "right")}
+        self.thread_geoms = (
+            (m.geom_type == mujoco.mjtGeom.mjGEOM_BOX) & (m.geom_priority == 2)
+            & ((m.geom_contype != 0) | (m.geom_conaffinity != 0))
+        )
+        self.thread_bounds = []
+        self.removal_geometry = []
+        for c in cs:
+            jar = self._thread_bounds(m, c["bid"])
+            lid = self._thread_bounds(m, c["lid_bid"])
+            lo, hi = lid.min(axis=0), lid.max(axis=0)
+            self.thread_bounds.append((float(jar[:, 2].min()), float(jar[:, 2].max()),
+                                       (lo + hi) / 2, (hi - lo) / 2))
+            self.removal_geometry.append(self._removal_geometry(m, c))
         # colliding table surface: the play_table body's box (station scenes) plus static world geoms that collide and
         # are not the floor plane (the photo mesh bg_table does not collide; world geoms share body id 0, so contacts
         # are matched by geom id)
-        tb = {0} | (
-            {m.body("play_table").id} if mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "play_table") >= 0 else set()
-        )
-        self.table_geoms = {
-            g
-            for g in range(m.ngeom)
-            if int(m.geom_bodyid[g]) in tb
-            and (m.geom_contype[g] or m.geom_conaffinity[g])
-            and int(m.geom_type[g]) != int(mujoco.mjtGeom.mjGEOM_PLANE)
-        }
+        tb = {0} | ({m.body("play_table").id} if mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "play_table") >= 0
+                    else set())
+        self.table_geoms = {g for g in range(m.ngeom) if int(m.geom_bodyid[g]) in tb and (m.geom_contype[g] or
+                            m.geom_conaffinity[g]) and int(m.geom_type[g]) != int(mujoco.mjtGeom.mjGEOM_PLANE)}
         if not self.table_geoms:
             raise RuntimeError("open_cap: no colliding table geom in the scene")
         self.reset_counters()
+
+    @staticmethod
+    def _thread_bounds(m, body):
+        """Bound the portable asset's priority-2 ridge/lug boxes in body coordinates."""
+        corners = np.array([
+            [x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)
+        ], dtype=float)
+        points = []
+        for geom in range(int(m.body_geomadr[body]), int(m.body_geomadr[body] + m.body_geomnum[body])):
+            if (m.geom_type[geom] != mujoco.mjtGeom.mjGEOM_BOX or m.geom_priority[geom] != 2
+                    or not (m.geom_contype[geom] or m.geom_conaffinity[geom])):
+                continue
+            rotation = np.empty(9)
+            mujoco.mju_quat2Mat(rotation, m.geom_quat[geom])
+            points.append((corners * m.geom_size[geom]) @ rotation.reshape(3, 3).T + m.geom_pos[geom])
+        if not points:
+            raise ValueError(f"open_cap: missing collision thread boxes on {m.body(body).name}")
+        points = np.vstack(points)
+        lo, hi = points.min(axis=0), points.max(axis=0)
+        return np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1])
+                         for z in (lo[2], hi[2])])
+
+    def _threads_overlap(self, d, i, p):
+        """Require axial overlap of the two thread envelopes in the container frame."""
+        c = self.cs[i]
+        jar_lo, jar_hi, center, half = self.thread_bounds[i]
+        relative_z = d.xmat[c["bid"]].reshape(3, 3)[:, 2] @ d.xmat[c["lid_bid"]].reshape(3, 3)
+        lid_z = float(relative_z @ center + p[2])
+        extent = float(np.abs(relative_z) @ half)
+        return min(jar_hi, lid_z + extent) > max(jar_lo, lid_z - extent)
+
+    @staticmethod
+    def _removal_geometry(m, container):
+        """Cache the neck collision envelope and the cap's open skirt rim."""
+        corners = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)])
+        neck, skirt = [], []
+        for part, body in (("neck", container["bid"]), ("skirt", container["lid_bid"])):
+            for geom in range(int(m.body_geomadr[body]), int(m.body_geomadr[body] + m.body_geomnum[body])):
+                if not (m.geom_contype[geom] or m.geom_conaffinity[geom]):
+                    continue
+                if part == "neck":
+                    if m.geom_priority[geom] != 2:
+                        continue
+                elif "_skirt" not in m.geom(geom).name:
+                    continue
+                if m.geom_type[geom] == mujoco.mjtGeom.mjGEOM_BOX:
+                    points = corners * m.geom_size[geom]
+                elif part == "neck" and m.geom_type[geom] == mujoco.mjtGeom.mjGEOM_MESH:
+                    mesh = m.geom_dataid[geom]
+                    start, count = m.mesh_vertadr[mesh], m.mesh_vertnum[mesh]
+                    points = m.mesh_vert[start:start + count]
+                else:
+                    raise ValueError(f"open_cap: unsupported {part} collision geometry {m.geom(geom).name}")
+                rotation = np.empty(9)
+                mujoco.mju_quat2Mat(rotation, m.geom_quat[geom])
+                transformed = points @ rotation.reshape(3, 3).T + m.geom_pos[geom]
+                (neck if part == "neck" else skirt).append(transformed)
+        if not neck or not skirt:
+            raise ValueError(f"open_cap: missing neck/skirt removal geometry for {container['body']}")
+        points = np.vstack(neck)
+        lo, hi = points.min(axis=0), points.max(axis=0)
+        rim_z = float(np.vstack(skirt)[:, 2].min())
+        return (lo + hi) / 2, (hi - lo) / 2, rim_z
+
+    def _neck_clearance(self, d, i, p):
+        """Signed distance from the neck envelope to the cap's open rim plane."""
+        c = self.cs[i]
+        center, half, rim_z = self.removal_geometry[i]
+        lid_axis = d.xmat[c["bid"]].reshape(3, 3).T @ d.xmat[c["lid_bid"]].reshape(3, 3)[:, 2]
+        neck_top = float(lid_axis @ (center - p) + np.abs(lid_axis) @ half)
+        return rim_z - neck_top
 
     def reset_counters(self):
         n = len(self.cs)
@@ -528,6 +605,14 @@ class CapEvaluator:
         self.max_twist = np.zeros(n)
         self.prev = np.zeros(n)
         self.engaged = np.zeros(n, bool)
+        self.nclear = np.zeros(n, int)
+        self.gap_start_twist = np.zeros(n)
+        self.gap_resumes = np.zeros(n, int)
+        self.gap_discards = [dict(free=0, tilt=0, lateral=0, thread_envelope=0, timeout=0) for _ in self.cs]
+        self.last_gap_discard = [None] * n
+        self.was_threaded = np.zeros(n, bool)
+        self.neck_clearance = np.zeros(n)
+        self.removal_witness = np.zeros(n, bool)
         self.nfree = np.zeros(n, int)
         self.free = np.zeros(n, bool)
         self.seat = [None] * n
@@ -580,7 +665,6 @@ class CapEvaluator:
     def after_reset(self, m, d):
         self.reset_counters()
         from abc_sim import layout
-
         self.table_top = float(layout.table_box(m, d)[2])
         self.dt = float(m.opt.timestep)
         for i, c in enumerate(self.cs):
@@ -592,27 +676,55 @@ class CapEvaluator:
         b1 = m.geom_bodyid[d.contact.geom1[:nc]]
         b2 = m.geom_bodyid[d.contact.geom2[:nc]]
         pairs = set(zip(b1.tolist(), b2.tolist())) | set(zip(b2.tolist(), b1.tolist()))
+        thread_contact = self.thread_geoms[d.contact.geom1[:nc]] & self.thread_geoms[d.contact.geom2[:nc]]
+        thread_pairs = set(zip(b1[thread_contact].tolist(), b2[thread_contact].tolist()))
         for i, c in enumerate(self.cs):
             th, p, cz = self._rel(d, c)
             dth = (th - self.prev[i] + np.pi) % (2 * np.pi) - np.pi
             self.prev[i] = th
             touching = any((c["lid_bid"], g) in pairs for g in c["group"])
-            engaged = (
-                not self.free[i]
-                and (c["lid_bid"], c["bid"]) in pairs
-                and cz > 0.85
-                and float(np.linalg.norm((p - self.seat[i])[:2])) < LIFT_FREE
-            )
+            contacting = ((c["lid_bid"], c["bid"]) in thread_pairs
+                          or (c["bid"], c["lid_bid"]) in thread_pairs)
+            previous_gap = self.nclear[i]
+            self.nclear[i] = 0 if contacting else self.nclear[i] + 1
+            if self.free[i]:
+                reason = "free"
+            elif not cz > 0.85:
+                reason = "tilt"
+            elif not float(np.linalg.norm((p - self.seat[i])[:2])) < LIFT_FREE:
+                reason = "lateral"
+            elif not self._threads_overlap(d, i, p):
+                reason = "thread_envelope"
+            elif not contacting and self.nclear[i] * self.dt >= DT_FREE:
+                reason = "timeout"
+            else:
+                reason = None
+            engaged = reason is None and (contacting or self.engaged[i])
+            self.was_threaded[i] |= engaged and contacting
+            if self.engaged[i] and not contacting and previous_gap == 0:
+                self.gap_start_twist[i] = self.twist[i]
             if engaged and self.engaged[i]:
                 self.twist[i] += dth
-                self.max_twist[i] = max(self.max_twist[i], self.twist[i])
+                # Gap rotation remains pending until ridge/lug contact resumes.
+                if contacting:
+                    self.max_twist[i] = max(self.max_twist[i], self.twist[i])
+                    self.gap_resumes[i] += int(previous_gap > 0)
             else:
-                # Every continuous engagement starts its own net-angle baseline. Off-bottle tightening
-                # cannot reset the physical angle while preserving an accumulating reward counter.
+                # Envelope exit or a sustained contact gap ends this session.
+                # New contact establishes the next signed-angle baseline.
+                if self.engaged[i] and (previous_gap > 0 or not contacting):
+                    self.gap_discards[i][reason] += 1
+                    self.last_gap_discard[i] = reason
                 self.twist[i] = 0.0
             self.engaged[i] = engaged
-            off = float(np.linalg.norm(p - self.seat[i])) >= LIFT_FREE
-            self.nfree[i] = 0 if (touching or not off) else self.nfree[i] + 1
+            self.neck_clearance[i] = self._neck_clearance(d, i, p)
+            if not self.free[i]:
+                if touching:
+                    self.removal_witness[i] = False
+                elif self.was_threaded[i] and cz > 0 and self.neck_clearance[i] > 0:
+                    # Retain the aperture crossing while an already removed lid rotates.
+                    self.removal_witness[i] = True
+            self.nfree[i] = 0 if (touching or not self.removal_witness[i]) else self.nfree[i] + 1
             if self.nfree[i] * self.dt >= DT_FREE and not self.free[i]:
                 self.free[i] = True
                 if i not in self.targets:
@@ -638,16 +750,12 @@ class CapEvaluator:
                 off_jar = not any(g in lid_hits for g in tgt["group"])
                 on_table = tgt["family"] == "tethered" or any(
                     (b1[q] == lid and g2[q] in self.table_geoms) or (b2[q] == lid and g1[q] in self.table_geoms)
-                    for q in range(nc)
-                )
+                    for q in range(nc))
                 self.nland_t[j] = self.nland_t[j] + 1 if (still and released and off_jar and on_table) else 0
                 if self.nland_t[j] * self.dt >= DT_LAND:
                     self.landed_t[j] = True
-                elif (
-                    tgt["family"] != "tethered"
-                    and self.table_top is not None
-                    and d.xipos[lid][2] < self.table_top - 0.05
-                ):
+                elif (tgt["family"] != "tethered" and self.table_top is not None
+                      and d.xipos[lid][2] < self.table_top - 0.05):
                     self._fail("lid_off_table")
             Rj = d.xmat[tgt["bid"]].reshape(3, 3)
             if self.free[t] and self.held_once[j] and not self.bottle_released_t[j]:
@@ -663,26 +771,16 @@ class CapEvaluator:
             if not self.free[t] and (Rj[2, 2] < 0.5 or d.xpos[tgt["bid"]][2] < self.table_z - 0.05):
                 self._fail("target_knocked_over")
         self.ever_success |= all(
-            self.pinch[j]
-            and self.hold[j]
-            and self.progress_of(j) >= 1.0
-            and self.free[t]
-            and self.landed_t[j]
-            and self.bottle_released_t[j]
-            for j, t in enumerate(self.targets)
-        )
+            self.pinch[j] and self.hold[j] and self.opening_progress_of(j) >= 1.0
+            and self.free[t] and self.landed_t[j] and self.bottle_released_t[j]
+            for j, t in enumerate(self.targets))
 
     def _bottle_supported(self, m, d, container, b1, b2, g1, g2):
         load = 0.0
         force = np.zeros(6)
         for q in range(d.ncon):
-            sign = (
-                -1
-                if b1[q] in container["group"] and g2[q] in self.table_geoms
-                else 1
-                if b2[q] in container["group"] and g1[q] in self.table_geoms
-                else 0
-            )
+            sign = (-1 if b1[q] in container["group"] and g2[q] in self.table_geoms else
+                    1 if b2[q] in container["group"] and g1[q] in self.table_geoms else 0)
             if not sign:
                 continue
             contact = d.contact[q]
@@ -709,21 +807,21 @@ class CapEvaluator:
 
     def progress_of(self, j: int) -> float:
         t = self.targets[j]
-        tw = self.max_twist[t] - np.deg2rad(TWIST_DEADBAND_DEG)  # contact jitter is not progress
+        tw = self.max_twist[t] - np.deg2rad(TWIST_DEADBAND_DEG)      # contact jitter is not progress
         return float(np.clip(tw / np.deg2rad(self.cs[t]["free_deg"] - TWIST_DEADBAND_DEG), 0.0, 1.0))
 
     def progress(self) -> float:
         return float(np.mean([self.progress_of(j) for j in range(len(self.targets))]))
 
+    def opening_progress_of(self, j: int) -> float:
+        return 1.0 if self.free[self.targets[j]] else self.progress_of(j)
+
     def target_components(self, j: int) -> dict[str, float]:
-        return dict(
-            pinch=float(W_PINCH * self.pinch[j]),
-            hold=float(W_HOLD * self.hold[j]),
-            twist=float(W_TWIST * self.progress_of(j)),
-            detach=float(W_UNMOUNT * bool(self.free[self.targets[j]])),
-            bottle_release=float(W_BOTTLE * self.bottle_released_t[j]),
-            lid_release=float(W_LAND * self.landed_t[j]),
-        )
+        return dict(pinch=float(W_PINCH * self.pinch[j]), hold=float(W_HOLD * self.hold[j]),
+                    twist=float(W_TWIST * self.opening_progress_of(j)),
+                    detach=float(W_UNMOUNT * bool(self.free[self.targets[j]])),
+                    bottle_release=float(W_BOTTLE * self.bottle_released_t[j]),
+                    lid_release=float(W_LAND * self.landed_t[j]))
 
     def target_score(self, j: int) -> float:
         return sum(self.target_components(j).values())
@@ -731,50 +829,37 @@ class CapEvaluator:
     def evaluate(self) -> TaskEvalResult:
         r = float(np.mean([self.target_score(j) for j in range(len(self.targets))]))
         components = [self.target_components(j) for j in range(len(self.targets))]
-        per = [
-            dict(
-                target=self.cs[t]["body"][4:],
-                target_variant=self.cs[t]["variant"],
-                twist_deg=float(np.rad2deg(self.twist[t])),
-                max_twist_deg=float(np.rad2deg(self.max_twist[t])),
-                free_angle_deg=self.cs[t]["free_deg"],
-                progress=self.progress_of(j),
-                touched_lid=bool(self.touch[j]),
-                pinched_lid=bool(self.pinch[j]),
-                held_container=bool(self.hold[j]),
-                lid_free=bool(self.free[t]),
-                lid_landed=bool(self.landed_t[j]),
-                bottle_released=bool(self.bottle_released_t[j]),
-                cap_engaged=bool(self.engaged[t]),
-                score=self.target_score(j),
-            )
-            for j, t in enumerate(self.targets)
-        ]
-        met = dict(per[0])  # k = 1: identical keys to the single-target task
-        met.update(
-            k=len(self.targets),
-            targets=[p["target"] for p in per],
-            per_target=per,
-            target="+".join(p["target"] for p in per),
-            progress=self.progress(),
-            n_landed=int(self.landed_t.sum()),
-            lid_landed=self.landed,
-            lid_unmounted=bool(per[0]["lid_free"]),
-            n_bottle_released=int(self.bottle_released_t.sum()),
-            bottle_released=bool(self.bottle_released_t.all()),
-            opened=[c["body"][4:] for c, f in zip(self.cs, self.free) if f],
-            failures=[],
-            incidents=[f["why"] for f in self.failures],
-            robot_touch_failure=False,
-            reward_components={key: float(np.mean([row[key] for row in components])) for key in components[0]},
-        )
+        per = [dict(target=self.cs[t]["body"][4:], target_variant=self.cs[t]["variant"],
+                    twist_deg=float(np.rad2deg(self.twist[t])), max_twist_deg=float(np.rad2deg(self.max_twist[t])),
+                    free_angle_deg=self.cs[t]["free_deg"], progress=self.progress_of(j), touched_lid=bool(self.touch[j]),
+                    twist_progress=self.progress_of(j), opening_progress=self.opening_progress_of(j),
+                    removal_neck_clearance_m=float(self.neck_clearance[t]),
+                    removal_prior_thread_contact=bool(self.was_threaded[t]),
+                    removal_aperture_witness=bool(self.removal_witness[t]),
+                    pinched_lid=bool(self.pinch[j]), held_container=bool(self.hold[j]), lid_free=bool(self.free[t]),
+                    lid_landed=bool(self.landed_t[j]), bottle_released=bool(self.bottle_released_t[j]),
+                    twist_gap_resumes=int(self.gap_resumes[t]), twist_gap_discards=dict(self.gap_discards[t]),
+                    twist_last_gap_discard=self.last_gap_discard[t],
+                    twist_pending_gap_deg=float(np.rad2deg(self.twist[t] - self.gap_start_twist[t]))
+                    if self.engaged[t] and self.nclear[t] else 0.0,
+                    cap_engaged=bool(self.engaged[t]), score=self.target_score(j))
+               for j, t in enumerate(self.targets)]
+        met = dict(per[0])     # k = 1: identical keys to the single-target task
+        met.update(k=len(self.targets), targets=[p["target"] for p in per], per_target=per,
+                   target="+".join(p["target"] for p in per), progress=self.progress(),
+                   twist_progress=self.progress(),
+                   opening_progress=float(np.mean([self.opening_progress_of(j) for j in range(len(self.targets))])),
+                   n_landed=int(self.landed_t.sum()), lid_landed=self.landed, lid_unmounted=bool(per[0]["lid_free"]),
+                   n_bottle_released=int(self.bottle_released_t.sum()),
+                   bottle_released=bool(self.bottle_released_t.all()),
+                   opened=[c["body"][4:] for c, f in zip(self.cs, self.free) if f],
+                   failures=[], incidents=[f["why"] for f in self.failures], robot_touch_failure=False,
+                   reward_components={key: float(np.mean([row[key] for row in components])) for key in components[0]})
         if len(per) > 1:
-            met.update(
-                max_twist_deg=max(p["max_twist_deg"] for p in per),
-                lid_free=all(p["lid_free"] for p in per),
-                lid_unmounted=all(p["lid_free"] for p in per),
-            )
-        return TaskEvalResult(reward=np.asarray([r], np.float32), success=np.asarray([self.ever_success]), metrics=met)
+            met.update(max_twist_deg=max(p["max_twist_deg"] for p in per),
+                       lid_free=all(p["lid_free"] for p in per), lid_unmounted=all(p["lid_free"] for p in per))
+        return TaskEvalResult(reward=np.asarray([r], np.float32), success=np.asarray([self.ever_success]),
+                              metrics=met)
 
 
 # A complete capture is the atomically published capture/ directory. Limits include NPZ headers and JSON bytes.
