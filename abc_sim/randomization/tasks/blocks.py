@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 import mujoco
 
@@ -31,7 +31,7 @@ class BlocksRandomizer(SceneRandomizer):
     min_clearance_m = 0.01
     # Dense 26-block placements need a larger retry budget.
     max_tries = 2000
-    perturbations = [
+    perturbations: ClassVar[list[PerturbRange]] = [
         PerturbRange(
             f"block_{letter}_jnt",
             delta_x=(-0.08, 0.08),
@@ -87,19 +87,17 @@ class BlocksRandomizer(SceneRandomizer):
             )
         elif appearance["revision"] == NATIVE_WOOD_REVISION:
             if self._native_wood_model is None:
-                xml = env.background_xml(self._base_scene_xml_string)
-                self._native_wood_model = mujoco.MjModel.from_xml_string(
-                    _resolve_scene_xml_paths(xml, self._base_scene_xml_dir)
+                self._native_wood_model = env._compile_scene_xml(
+                    _resolve_scene_xml_paths(
+                        self._base_scene_xml_string, self._base_scene_xml_dir
+                    )
                 )
             apply_appearance(self._native_wood_model, appearance)
             env.reload_from_model(self._native_wood_model)
         else:
             if self._appearance_model is None:
                 xml = appearance_xml(self._base_scene_xml_string)
-                xml = env.background_xml(
-                    xml
-                )  # unchanged unless backgrounds are enabled
-                self._appearance_model = mujoco.MjModel.from_xml_string(
+                self._appearance_model = env._compile_scene_xml(
                     _resolve_scene_xml_paths(xml, self._base_scene_xml_dir)
                 )
             apply_appearance(self._appearance_model, appearance)

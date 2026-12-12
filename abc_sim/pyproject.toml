@@ -29,3 +29,6 @@ packages = [
     "abc_sim.task_eval",
     "abc_sim.task_runtime",
 ]
+
+[tool.setuptools.package-data]
+abc_sim = ["models/crank_contact_v3.json"]

@@ -16,9 +16,18 @@ import mujoco
 import numpy as np
 from gymnasium import spaces
 
-from abc_sim.background import BackgroundConfig, BackgroundController, background_texture_ids
+from abc_sim.background import (
+    BackgroundConfig,
+    BackgroundController,
+    background_texture_ids,
+)
 from abc_sim.config import RobotSystemConfig
-from abc_sim.physics import PhysicsProfile, apply_physics_profile, resolve_physics_profile
+from abc_sim.crank_contact import compile_crank_scene, validate_crank_contact_model
+from abc_sim.physics import (
+    PhysicsProfile,
+    apply_physics_profile,
+    resolve_physics_profile,
+)
 from abc_sim.rendering.live import LiveRenderBackend, create_live_camera_provider
 from abc_sim.rendering.near_clip import configure_native_near_clip
 from abc_sim.task_eval import (
@@ -34,7 +43,11 @@ from abc_sim.task_registry import (
     resolve_task,
 )
 from abc_sim.task_runtime import make_task_runtime
-from abc_sim.task_runtime.base import TaskProgressRuntime, TaskRuntime, TaskTextureRuntime
+from abc_sim.task_runtime.base import (
+    TaskProgressRuntime,
+    TaskRuntime,
+    TaskTextureRuntime,
+)
 from abc_sim.task_specs import SimTaskSpec, maybe_get_task_spec
 
 if TYPE_CHECKING:
@@ -239,10 +252,10 @@ class MuJoCoYAMEnv(gym.Env):
     def setup_model(self):
         if self._scene_xml_string is not None:
             model = self._compile_scene_xml(self._scene_xml_string)
-        elif self._background is not None:
-            model = self._compile_scene_xml(self._scene_xml.read_text(), base_dir=self._scene_xml.parent)
         else:
-            model = mujoco.MjModel.from_xml_path(str(self._scene_xml))
+            model = self._compile_scene_xml(
+                self._scene_xml.read_text(), base_dir=self._scene_xml.parent
+            )
         self._bind_model(model)
 
     def background_xml(self, xml_string: str) -> str:
@@ -258,11 +271,12 @@ class MuJoCoYAMEnv(gym.Env):
         prev_cwd = os.getcwd()
         os.chdir(base_dir or Path(__file__).parent / "models")
         try:
-            return mujoco.MjModel.from_xml_string(xml_string)
+            return compile_crank_scene(mujoco.MjSpec.from_string(xml_string))
         finally:
             os.chdir(prev_cwd)
 
     def _bind_model(self, model: mujoco.MjModel) -> None:
+        validate_crank_contact_model(model)
         apply_physics_profile(model, self.physics_profile)
         if self._background is not None:
             self._background.apply(model)  # pixels only: before any renderer uploads textures
@@ -366,6 +380,7 @@ class MuJoCoYAMEnv(gym.Env):
 
     def reload_from_model(self, model: mujoco.MjModel) -> None:
         """Swap in a copy of an already-compiled MuJoCo model."""
+        validate_crank_contact_model(model)
         if isinstance(self._step_evaluator, EpisodeTaskEvaluator):
             self._step_evaluator.validate_model(model)
         replacement = self.copy_model(model)

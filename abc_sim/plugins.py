@@ -292,11 +292,14 @@ def get_external_evaluator(name: str) -> type | None:
 # ---------------------------------------------------------------------------------------------------- builders
 def compile_built_scene(env: Any, built: Any) -> mujoco.MjModel | str:
     """Normalise a builder result: MJCF strings are returned as-is (compiled by the env), specs are compiled."""
+    from abc_sim.crank_contact import compile_crank_scene, validate_crank_contact_model
+
     if isinstance(built, str):
         return built
     if isinstance(built, mujoco.MjSpec):
-        return built.compile()
+        return compile_crank_scene(built)
     if isinstance(built, mujoco.MjModel):
+        validate_crank_contact_model(built)
         return built
     raise TypeError(f"scene_builder returned {type(built).__name__}; expected str, MjSpec or MjModel")
 
