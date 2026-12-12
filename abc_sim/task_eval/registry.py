@@ -20,6 +20,7 @@ from abc_sim.task_eval.inhand_transfer import InhandTransferOtherSideEvaluator
 from abc_sim.task_eval.lego_blocks import LegoBlocksSortingEvaluator
 from abc_sim.task_eval.mug_tree import MugOnRackEvaluator
 from abc_sim.task_eval.mug_tree_v2 import MugOnRackV2Evaluator
+from abc_sim.task_eval.shell_game import ShellGameEvaluator
 from abc_sim.task_eval.multi_drawer import (
     MultiDrawerSearchTargetInBinEvaluator,
     ShapedMultiDrawerSearchEvaluator,
@@ -63,6 +64,7 @@ _TASK_EVALUATORS: dict[str, TaskEvaluatorFactory] = {
     "multi_drawer_target_in_bin": MultiDrawerSearchTargetInBinEvaluator,
     "multi_drawer_search_shaped_v1": ShapedMultiDrawerSearchEvaluator,
     "ball_tray_balancing": BallTrayBalancingEvaluator,
+    "shell_game": ShellGameEvaluator,
     "pour_beads_in_container": PourBeadsInContainerEvaluator,
     "put_relative": PutRelativeEvaluator,
     "spell_word": SpellWordEvaluator,

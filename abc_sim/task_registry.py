@@ -50,6 +50,7 @@ _SCENE_TASKS: tuple[SceneTaskSpec, ...] = (
     SceneTaskSpec(name="marker", scene_xml=_MODELS_DIR / "yam_marker_scene.xml"),
     SceneTaskSpec(name="ball_sorting", scene_xml=_MODELS_DIR / "yam_ball_sorting_scene.xml"),
     SceneTaskSpec(name="ball_tray_balancing", scene_xml=_MODELS_DIR / "yam_ball_tray_balancing_scene.xml"),
+    SceneTaskSpec(name="shell_game", scene_xml=_MODELS_DIR / "yam_shell_game_scene.xml"),
     SceneTaskSpec(name="empty", scene_xml=_MODELS_DIR / "yam_bimanual_empty.xml"),
     SceneTaskSpec(name="dishrack", scene_xml=_MODELS_DIR / "yam_dishrack_base.xml"),
     SceneTaskSpec(name="chess", scene_xml=_MODELS_DIR / "yam_chess_scene.xml"),

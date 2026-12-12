@@ -691,6 +691,11 @@ real measurement. The unscored four — `put_markers_in_top_drawer`,
 score themselves: they warn at startup and report reward 0 and success 0
 throughout. Watch the videos to judge those.
 
+`shell_game` first plays a scripted cup shuffle that the policy can only watch (actions are
+ignored and the prompt reads `watch the shell game`), then asks it to lift the cup that
+hides the cube. Lifting or toppling another cup first fails the episode. Reset options,
+metrics and the phase API are in [docs/shell-game.md](../docs/shell-game.md).
+
 `ball_tray_balancing` asks the policy to keep the ball balanced on the tray for
 10 to 15 seconds, then gently place the tray on the table. The hold counts while
 the tray centre is at least 5 cm above its reset height, with the ball within
@@ -936,6 +941,7 @@ scene loads:
 |---|---|---|
 | `throw_plastic_bottles_in_bin` | `i2rt_yam` | 4.6 MB |
 | `ball_tray_balancing` | `i2rt_yam` | 4.6 MB |
+| `shell_game` | `i2rt_yam` | 4.6 MB |
 | `sort_lego_blocks` | `i2rt_yam`, `task_bins` | 4.7 MB |
 | `sort_nuts_and_bolts` | `i2rt_yam`, `task_bins`, `task_nuts_bolts` | 4.9 MB |
 | `sweep_away_paper_scraps_from_table` | `i2rt_yam`, `brush_flat`, `dustpan`, `garbage_can`, `paper_ball` | 8.5 MB |
