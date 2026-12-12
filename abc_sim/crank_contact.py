@@ -46,6 +46,33 @@ FINGERS = tuple(
     for arm in ("left", "right")
     for side in ("left", "right")
 )
+LINKAGES = tuple(
+    (name, f"{arm}_{suffix}_rot", f"{arm}_{suffix}_down")
+    for arm, side, name in FINGERS
+    for suffix in ("lf" if side == "left" else "rf",)
+)
+CRANK_BODY_NAMES = tuple(name for linkage in LINKAGES for name in linkage)
+CRANK_GEOM_PREFIXES = tuple(f"{name}__crank_" for _, _, name in FINGERS)
+
+
+def _native_crank_hierarchy(
+    parents: dict[str, str], *, marked: bool, has_contacts: bool
+) -> bool:
+    """Identify crank linkage evidence and require its complete body topology."""
+    if not (
+        marked
+        or has_contacts
+        or any(name in parents for _, rot, down in LINKAGES for name in (rot, down))
+    ):
+        return False
+    for finger, rot, down in LINKAGES:
+        if (
+            finger not in parents
+            or parents.get(rot) != finger
+            or parents.get(down) != rot
+        ):
+            raise ValueError("Incomplete or invalid native crank body hierarchy")
+    return True
 
 
 @cache
@@ -107,11 +134,19 @@ def apply_crank_contact_geometry(spec: mujoco.MjSpec) -> None:
     density. Retired tip spheres had distinct solver settings, so this is a new
     contact discretization, not a claim of identical compliance.
     """
-    bodies = [spec.body(name) for _, _, name in FINGERS]
-    if not any(body is not None for body in bodies):
+    parents = {
+        name: body.parent.name
+        for name in CRANK_BODY_NAMES
+        if (body := spec.body(name)) is not None
+    }
+    if not _native_crank_hierarchy(
+        parents,
+        marked=spec.text(MARKER) is not None,
+        has_contacts=any(
+            geom.name.startswith(CRANK_GEOM_PREFIXES) for geom in spec.geoms
+        ),
+    ):
         return
-    if any(body is None for body in bodies):
-        raise ValueError("Native crank geometry requires all four finger bodies")
     geometry = contact_geometry()
     existing = [spec.geom(_name(name, 0)) is not None for _, _, name in FINGERS]
     if any(existing):
@@ -193,13 +228,25 @@ def apply_crank_contact_geometry(spec: mujoco.MjSpec) -> None:
 
 def validate_crank_contact_model(model: mujoco.MjModel) -> None:
     """Reject obsolete compiled native crank models before they enter an env."""
+    marker = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_TEXT, MARKER)
+    parents = {
+        name: model.body(int(model.body_parentid[body])).name
+        for name in CRANK_BODY_NAMES
+        if (body := mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)) >= 0
+    }
+    if not _native_crank_hierarchy(
+        parents,
+        marked=marker >= 0,
+        has_contacts=any(
+            model.geom(gid).name.startswith(CRANK_GEOM_PREFIXES)
+            for gid in range(model.ngeom)
+        ),
+    ):
+        return
     body_ids = [
         mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
         for _, _, name in FINGERS
     ]
-    if all(body < 0 for body in body_ids):
-        return
-    marker = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_TEXT, MARKER)
     if marker < 0:
         raise ValueError(
             "Obsolete compiled crank model: rebuild from source with " + REVISION
