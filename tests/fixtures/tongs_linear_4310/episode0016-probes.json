@@ -1,0 +1,562 @@
+[
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 221,
+    "body_point": [
+      -0.08301143364178681,
+      0.016611404876223423,
+      -0.0403658485713
+    ],
+    "original_visual_distance_mm": 4.176278392196057
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 221,
+    "body_point": [
+      -0.08299506729714112,
+      0.01687821345848011,
+      -0.040336160631343
+    ],
+    "original_visual_distance_mm": 4.205965882376076
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 235,
+    "body_point": [
+      -0.08304043873955841,
+      0.016626466370205373,
+      -0.040413961777688065
+    ],
+    "original_visual_distance_mm": 4.128165066331007
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 235,
+    "body_point": [
+      -0.08302410800274654,
+      0.0168934615812831,
+      -0.0403842967111137
+    ],
+    "original_visual_distance_mm": 4.157829682665849
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 249,
+    "body_point": [
+      -0.08312011808132022,
+      0.016644302234061756,
+      -0.04043001159601035
+    ],
+    "original_visual_distance_mm": 4.1121149640159995
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 249,
+    "body_point": [
+      -0.08310371142634651,
+      0.01691156904570808,
+      -0.04040047868395227
+    ],
+    "original_visual_distance_mm": 4.141647425562983
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 267,
+    "body_point": [
+      -0.08326696344264241,
+      0.0169953809423955,
+      -0.040481036542934314
+    ],
+    "original_visual_distance_mm": 4.061088895920156
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 267,
+    "body_point": [
+      -0.08326696344264241,
+      0.0169953809423955,
+      -0.040481036542934314
+    ],
+    "original_visual_distance_mm": 4.061088895920156
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 281,
+    "body_point": [
+      -0.0834138840380278,
+      0.017041191581213904,
+      -0.04057681019655979
+    ],
+    "original_visual_distance_mm": 3.965314694364032
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 281,
+    "body_point": [
+      -0.0834138840380278,
+      0.017041191581213904,
+      -0.04057681019655979
+    ],
+    "original_visual_distance_mm": 3.965314694364032
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 295,
+    "body_point": [
+      -0.08356913171803602,
+      0.017089519186580058,
+      -0.04067745143140267
+    ],
+    "original_visual_distance_mm": 3.8646728806844655
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 295,
+    "body_point": [
+      -0.08356913171803602,
+      0.017089519186580058,
+      -0.04067745143140267
+    ],
+    "original_visual_distance_mm": 3.8646728806844655
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 309,
+    "body_point": [
+      -0.08276134867458085,
+      0.026915748538743317,
+      -0.04006385856279313
+    ],
+    "original_visual_distance_mm": 4.4782728888240415
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 309,
+    "body_point": [
+      -0.08369871063379881,
+      0.01713987930564395,
+      -0.04083216626450606
+    ],
+    "original_visual_distance_mm": 3.709957545620837
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 323,
+    "body_point": [
+      -0.08290250634944434,
+      0.026955573719852743,
+      -0.04015467795307331
+    ],
+    "original_visual_distance_mm": 4.387453057371468
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 323,
+    "body_point": [
+      -0.08387363451350488,
+      0.017192582653800647,
+      -0.040933221098314015
+    ],
+    "original_visual_distance_mm": 3.6089020629002393
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 337,
+    "body_point": [
+      -0.08303750472634439,
+      0.02699445978464896,
+      -0.0402477377273142
+    ],
+    "original_visual_distance_mm": 4.294392846955125
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 337,
+    "body_point": [
+      -0.08404216847806316,
+      0.01724370575486991,
+      -0.04103301837470195
+    ],
+    "original_visual_distance_mm": 3.5091041606561633
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 351,
+    "body_point": [
+      -0.08313973249542539,
+      0.027022910553639087,
+      -0.04031047283793999
+    ],
+    "original_visual_distance_mm": 4.231657423806569
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 351,
+    "body_point": [
+      -0.08417551268382355,
+      0.017282691902861892,
+      -0.041101660019896076
+    ],
+    "original_visual_distance_mm": 3.440462023031524
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 365,
+    "body_point": [
+      -0.08312303034688934,
+      0.027018752730077974,
+      -0.040304033066041266
+    ],
+    "original_visual_distance_mm": 4.238097238011483
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 365,
+    "body_point": [
+      -0.0841858872326714,
+      0.0172860950046411,
+      -0.041109610016416186
+    ],
+    "original_visual_distance_mm": 3.432511987504137
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 379,
+    "body_point": [
+      -0.08304878912081609,
+      0.026996677624124533,
+      -0.040247495808603526
+    ],
+    "original_visual_distance_mm": 4.294634747635625
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 379,
+    "body_point": [
+      -0.08413790489137735,
+      0.017269667810612142,
+      -0.04106798851357771
+    ],
+    "original_visual_distance_mm": 3.474133672043612
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 393,
+    "body_point": [
+      -0.08406619337849294,
+      0.017247388385172802,
+      -0.04102181041024518
+    ],
+    "original_visual_distance_mm": 3.52031204266807
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 393,
+    "body_point": [
+      -0.08295694376422635,
+      0.02697241137337567,
+      -0.04020119105098658
+    ],
+    "original_visual_distance_mm": 4.340939762922524
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 407,
+    "body_point": [
+      -0.08407499937166109,
+      0.017239463692363986,
+      -0.040952269528112116
+    ],
+    "original_visual_distance_mm": 3.5898529120047833
+  },
+  {
+    "pad": "right_tip_left_pad",
+    "sample": 407,
+    "body_point": [
+      -0.08289690187530463,
+      0.02695734504450381,
+      -0.040177112500417916
+    ],
+    "original_visual_distance_mm": 4.365018467709383
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 221,
+    "body_point": [
+      -0.02701962491218803,
+      -0.08304294864355706,
+      -0.04031940396162608
+    ],
+    "original_visual_distance_mm": 4.222696018357415
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 221,
+    "body_point": [
+      -0.027573877594847477,
+      -0.08308315487730564,
+      -0.04036284899724551
+    ],
+    "original_visual_distance_mm": 4.1792508661109995
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 235,
+    "body_point": [
+      -0.02705936878831975,
+      -0.08316954337813584,
+      -0.04043618995248888
+    ],
+    "original_visual_distance_mm": 4.105909462161051
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 235,
+    "body_point": [
+      -0.027614838210630613,
+      -0.0832100184637918,
+      -0.04047976199328107
+    ],
+    "original_visual_distance_mm": 4.062337303672798
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 249,
+    "body_point": [
+      -0.02709894260309228,
+      -0.08331302961268536,
+      -0.04052008583105074
+    ],
+    "original_visual_distance_mm": 4.02201294219702
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 249,
+    "body_point": [
+      -0.02765567985510905,
+      -0.08335403334121028,
+      -0.04056394625963181
+    ],
+    "original_visual_distance_mm": 3.978152393687133
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 267,
+    "body_point": [
+      -0.02715024983120582,
+      -0.0834950625421814,
+      -0.04063628113302685
+    ],
+    "original_visual_distance_mm": 3.905816826638125
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 267,
+    "body_point": [
+      -0.027709101441675286,
+      -0.08354034486074713,
+      -0.04067787367278999
+    ],
+    "original_visual_distance_mm": 3.864224147928808
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 281,
+    "body_point": [
+      -0.027198055023775695,
+      -0.08366363729583846,
+      -0.040746465235916976
+    ],
+    "original_visual_distance_mm": 3.7956319703493957
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 281,
+    "body_point": [
+      -0.027758825772607038,
+      -0.08371108912162749,
+      -0.040788857579605965
+    ],
+    "original_visual_distance_mm": 3.7532394781696845
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 295,
+    "body_point": [
+      -0.02724919900315287,
+      -0.08384341875108331,
+      -0.04086539788721015
+    ],
+    "original_visual_distance_mm": 3.6766985155910317
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 295,
+    "body_point": [
+      -0.027811925453098178,
+      -0.08389281842523594,
+      -0.040908494225141465
+    ],
+    "original_visual_distance_mm": 3.633602020626647
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 309,
+    "body_point": [
+      -0.02729293300444075,
+      -0.08399898783168963,
+      -0.040963689269185234
+    ],
+    "original_visual_distance_mm": 3.5784064382981153
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 309,
+    "body_point": [
+      -0.027857333886235267,
+      -0.0840501420379261,
+      -0.04100725810031563
+    ],
+    "original_visual_distance_mm": 3.5348374424299553
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 323,
+    "body_point": [
+      -0.02733356505052167,
+      -0.08414363907379066,
+      -0.041054792925453255
+    ],
+    "original_visual_distance_mm": 3.487302135505862
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 323,
+    "body_point": [
+      -0.027899608338255437,
+      -0.08419680285550665,
+      -0.04109884446878434
+    ],
+    "original_visual_distance_mm": 3.4432504185803596
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 337,
+    "body_point": [
+      -0.027374428154750885,
+      -0.08428447837504247,
+      -0.041155025453334784
+    ],
+    "original_visual_distance_mm": 3.387068978289069
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 337,
+    "body_point": [
+      -0.027942188586952316,
+      -0.0843398110297966,
+      -0.0411998073343457
+    ],
+    "original_visual_distance_mm": 3.3422869141185667
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 351,
+    "body_point": [
+      -0.027426942465099257,
+      -0.08446807633363795,
+      -0.04127900361679083
+    ],
+    "original_visual_distance_mm": 3.2630899943445093
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 351,
+    "body_point": [
+      -0.027996780313987404,
+      -0.08452568718090575,
+      -0.04132457960387709
+    ],
+    "original_visual_distance_mm": 3.2175138140831856
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 365,
+    "body_point": [
+      -0.027502957054783613,
+      -0.08473649360982596,
+      -0.04145352234046864
+    ],
+    "original_visual_distance_mm": 3.088570071037204
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 365,
+    "body_point": [
+      -0.028075467551110723,
+      -0.08479634621867875,
+      -0.04149935515474476
+    ],
+    "original_visual_distance_mm": 3.0427370538036955
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 379,
+    "body_point": [
+      -0.01715515033042137,
+      -0.08387101591145928,
+      -0.04090280641407816
+    ],
+    "original_visual_distance_mm": 3.6393082649390776
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 379,
+    "body_point": [
+      -0.017199025140484867,
+      -0.08387639926362608,
+      -0.04090535712763725
+    ],
+    "original_visual_distance_mm": 3.6367575336953086
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 393,
+    "body_point": [
+      -0.01728772856718521,
+      -0.08430073589873635,
+      -0.041157230657329624
+    ],
+    "original_visual_distance_mm": 3.3848831997964197
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 393,
+    "body_point": [
+      -0.017328573479093178,
+      -0.08430595420027095,
+      -0.041159678428928946
+    ],
+    "original_visual_distance_mm": 3.382435411349485
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 407,
+    "body_point": [
+      -0.018416901025383466,
+      -0.08789219021367424,
+      -0.04332169586306763
+    ],
+    "original_visual_distance_mm": 1.2203951718963346
+  },
+  {
+    "pad": "right_tip_right_pad",
+    "sample": 407,
+    "body_point": [
+      -0.01840186711134116,
+      -0.087889829946655,
+      -0.043320596078876346
+    ],
+    "original_visual_distance_mm": 1.221495235103988
+  }
+]

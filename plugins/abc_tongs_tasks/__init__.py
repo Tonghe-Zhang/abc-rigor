@@ -30,6 +30,8 @@ import numpy as np
 from abc_sim.asset_source import AssetPack
 from abc_sim.physics import apply_physics_profile, resolve_physics_profile
 from abc_sim.plugins import ExternalTask, register_task
+
+from .finger_collisions import install_linear_finger_collisions, pad_piece_names
 from abc_sim.task_eval.base import TaskEvalResult
 from abc_sim.task_specs import SimTaskSpec
 
@@ -345,6 +347,8 @@ def _install_station_hook(variant, physical_gripper: str) -> None:
         out = orig(scene, gripper, station)
         if gripper == "crank":
             _validate_asset_crank(scene)
+        else:
+            install_linear_finger_collisions(scene)
         abc_hw.compose(scene, variant, physical_gripper=physical_gripper)
         return out
 
@@ -384,15 +388,15 @@ def _install_gripper_hook() -> None:
 def _pad_tongs_pairs(env) -> np.ndarray:
     """Resolve the explicit collision pairs for every robot pad and tong collision surface."""
     m = env.model
-    pads = {m.geom(name).id for name in env.pad_geoms}
+    pads = {m.geom(name).id for name in pad_piece_names(m, env.pad_geoms)}
     tongs = {
         i for i in range(m.ngeom) if m.geom(i).name.startswith("tongs") and (m.geom_contype[i] or m.geom_conaffinity[i])
     }
     expected = {frozenset((pad, tong)) for pad in pads for tong in tongs}
     ids = [i for i in range(m.npair) if frozenset((int(m.pair_geom1[i]), int(m.pair_geom2[i]))) in expected]
     actual = {frozenset((int(m.pair_geom1[i]), int(m.pair_geom2[i]))) for i in ids}
-    if len(pads) != 4 or not tongs or actual != expected or len(ids) != len(expected):
-        raise RuntimeError("tong contacts require one explicit pair per collision surface and each of four pads")
+    if not tongs or actual != expected or len(ids) != len(expected):
+        raise RuntimeError("tong contacts require one explicit pair per collision surface and every pad piece")
     return np.asarray(ids, dtype=int)
 
 
@@ -486,9 +490,9 @@ def _install_torsion_hook(torsion: float) -> None:
 
     orig = getattr(bread_env.add_gripper_tongs_pairs, "_abc_orig", bread_env.add_gripper_tongs_pairs)
 
-    def add_gripper_tongs_pairs(*a, **k):
+    def add_gripper_tongs_pairs(spec, pad_geoms, *a, **k):
         k.setdefault("torsion", float(torsion))
-        return orig(*a, **k)
+        return orig(spec, pad_piece_names(spec, pad_geoms), *a, **k)
 
     add_gripper_tongs_pairs._abc_orig = orig
     bread_env.add_gripper_tongs_pairs = add_gripper_tongs_pairs
@@ -700,6 +704,7 @@ class TongsAbcEnv:
             pairs = _pad_tongs_pairs(env)
             metadata["tongs_pad_contacts"] = {
                 "pad_count": len(env.pad_geoms),
+                "collision_piece_count": len(pad_piece_names(self.model, env.pad_geoms)),
                 "pair_count": len(pairs),
                 "friction": np.unique(self.model.pair_friction[pairs], axis=0).tolist(),
                 "condim": np.unique(self.model.pair_dim[pairs]).tolist(),
