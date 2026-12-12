@@ -190,28 +190,35 @@ def test_tongs_crank_station_hook_validates_actual_geometry(plugins, monkeypatch
     robot = SimpleNamespace(attach_robot=lambda *args: ["left_tip_left_pad"])
     monkeypatch.setitem(sys.modules, "robot_v4", robot)
     monkeypatch.setattr(hw, "compose", lambda *args, **kwargs: calls.append(kwargs))
+    installed = []
+    monkeypatch.setattr(tongs, "install_crank_finger_collisions", lambda scene: installed.append(scene))
     prefix = "crank_tip" if has_crank_meshes else "linear_tip"
     scene = SimpleNamespace(geom=lambda name: SimpleNamespace(meshname=f"{prefix}_{name.split('_')[-2]}"))
     tongs._install_station_hook(None, "crank")
     if has_crank_meshes:
         assert robot.attach_robot(scene, "crank") == ["left_tip_left_pad"]
+        assert installed == [scene]
         assert calls == [{"physical_gripper": "crank"}]
     else:
         with pytest.raises(ValueError, match="physical crank fingertip mesh"):
             robot.attach_robot(scene, "crank")
         assert calls == []
+        assert installed == []
     with pytest.raises(ValueError, match="conflicts"):
         robot.attach_robot(scene, "linear")
 
 
 @pytest.mark.parametrize("robot", ["crank", "linear"])
-def test_tongs_post_build_servo_and_delay_follow_physical_gripper(plugins, robot):
+def test_tongs_post_build_servo_and_delay_follow_physical_gripper(plugins, robot, monkeypatch):
     hw, tongs, _ = plugins
     env = tongs.TongsAbcEnv.__new__(tongs.TongsAbcEnv)
     env.physical_gripper, env.task_kwargs = robot, {}
     env._hw_kwargs = {}
     env.task = SimpleNamespace(model=mujoco.MjModel.from_xml_string(station()))
+    validated = []
+    monkeypatch.setattr(tongs, "validate_crank_finger_model", lambda model: validated.append(model))
     env._configure_gripper()
+    assert validated == ([env.task.model] if robot == "crank" else [])
     for side in ("left", "right"):
         actuator = env.task.model.actuator(f"{side}_gripper")
         assert actuator.gainprm[0] == (400 if robot == "crank" else hw.GRIP_KP)

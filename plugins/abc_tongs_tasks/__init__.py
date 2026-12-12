@@ -32,6 +32,7 @@ from abc_sim.physics import apply_physics_profile, resolve_physics_profile
 from abc_sim.plugins import ExternalTask, register_task
 
 from .finger_collisions import install_linear_finger_collisions, pad_piece_names
+from .crank_finger_collisions import install_crank_finger_collisions, validate_crank_finger_model
 from abc_sim.task_eval.base import TaskEvalResult
 from abc_sim.task_specs import SimTaskSpec
 
@@ -347,6 +348,7 @@ def _install_station_hook(variant, physical_gripper: str) -> None:
         out = orig(scene, gripper, station)
         if gripper == "crank":
             _validate_asset_crank(scene)
+            install_crank_finger_collisions(scene)
         else:
             install_linear_finger_collisions(scene)
         abc_hw.compose(scene, variant, physical_gripper=physical_gripper)
@@ -739,6 +741,7 @@ class TongsAbcEnv:
     def _configure_gripper(self) -> None:
         model = self.task.model
         if self.physical_gripper == "crank":
+            validate_crank_finger_model(model)
             gids = [i for i in range(model.nu) if model.actuator(i).name.endswith("gripper")]
             if len(gids) != 2:
                 raise RuntimeError(f"expected 2 crank gripper actuators, got {gids}")

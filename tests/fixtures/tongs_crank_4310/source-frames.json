@@ -1,0 +1,46 @@
+{
+  "left": {
+    "geom": {
+      "pos": "0.03495 0.171097 -0.203301",
+      "quat": "1 0 0 0",
+      "type": "mesh",
+      "rgba": "0.74902 0.74902 0.74902 1",
+      "mesh": "tip_left"
+    },
+    "inertial": {
+      "pos": "0.03 -0.04 -0.039",
+      "quat": "1 0 0 0",
+      "mass": "0.075",
+      "diaginertia": "6e-05 6e-05 3e-05"
+    },
+    "joint": {
+      "name": "left_joint7",
+      "pos": "0 0 0",
+      "axis": "1 0 0",
+      "type": "slide",
+      "range": "0 0.039574"
+    }
+  },
+  "right": {
+    "geom": {
+      "pos": "-0.03495 0.171097 -0.124901",
+      "quat": "1 0 0 0",
+      "type": "mesh",
+      "rgba": "0.74902 0.74902 0.74902 1",
+      "mesh": "tip_right"
+    },
+    "inertial": {
+      "pos": "-0.03 -0.04 0.039",
+      "quat": "1 0 0 0",
+      "mass": "0.075",
+      "diaginertia": "6e-05 6e-05 3e-05"
+    },
+    "joint": {
+      "name": "left_joint8",
+      "pos": "0 0 0",
+      "axis": "-1 0 0",
+      "type": "slide",
+      "range": "0 0.039574"
+    }
+  }
+}

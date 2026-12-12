@@ -1,4 +1,4 @@
-"""Source-pinned convex finger parts for the asset-pack linear gripper."""
+"""Source-pinned convex finger parts for asset-pack grippers."""
 
 from __future__ import annotations
 
@@ -9,7 +9,8 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-PAD_NAMES = tuple(f"{arm}_tip_{side}_pad" for arm in ("left", "right") for side in ("left", "right"))
+from .crank_finger_collisions import PAD_NAMES, is_crank_piece_mesh, piece_names
+
 _DATA = Path(__file__).with_name("assets") / "linear_4310.json"
 
 
@@ -22,7 +23,7 @@ def _rotation(quat):
 def pad_piece_names(spec_or_model, pad_names):
     """Resolve complete pad families while retaining the four public pad names."""
     if tuple(pad_names) != PAD_NAMES:
-        raise ValueError("linear finger contacts require the four canonical pad names")
+        raise ValueError("finger contacts require the four canonical pad names")
     geoms = (
         list(spec_or_model.geoms)
         if isinstance(spec_or_model, mujoco.MjSpec)
@@ -41,6 +42,16 @@ def pad_piece_names(spec_or_model, pad_names):
             mesh_id = int(spec_or_model.geom_dataid[geom.id])
             mesh_name = spec_or_model.mesh(mesh_id).name if mesh_id >= 0 else ""
         extras = sorted(name for name in names if name.startswith(pad + "__"))
+        if is_crank_piece_mesh(pad, mesh_name) or any(
+            name.startswith(pad + "__crank_") for name in extras
+        ):
+            expected = sorted(piece_names(pad)[1:])
+            if extras != expected or not is_crank_piece_mesh(pad, mesh_name):
+                raise ValueError(f"incomplete plugin crank collision pieces for {pad!r}")
+            result.extend([pad, *extras])
+            continue
+        if mesh_name.startswith("crank_tip_"):
+            raise ValueError(f"unqualified whole-tip crank collision mesh at {pad!r}")
         if extras or mesh_name == pad + "_mesh":
             side = "left" if "_tip_left_" in pad else "right"
             expected = sorted(pad + "__" + part for part in data["fingers"][f"tip_{side}"] if part != "pad")
