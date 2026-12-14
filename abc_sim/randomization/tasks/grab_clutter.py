@@ -510,7 +510,7 @@ class GrabClutterRandomizer(SceneRandomizer):
         for _ in range(max_tries):
             selections, target_selection = self._sample_selections(rng)
             target_box = self._sample_target_box(rng)
-            prompt = f"grab the {target_selection['label']} and place it in the box"
+            prompt = f"Pick up the {target_selection['label']} and place it in the bin."
             xml = _grab_clutter_build_xml(selections, target_box)
             xml = _count_box_apply_scene_transforms(
                 xml,
@@ -572,6 +572,7 @@ class GrabClutterRandomizer(SceneRandomizer):
 
         metadata = {
             "prompt": prompt,
+            "initial_scene_version": "clutter_settled_v1",
             "prompt_type": "target_object_from_clutter_to_box",
             "target_object": target_selection["name"],
             "target_joint": target_selection["joint"],
@@ -592,7 +593,6 @@ class GrabClutterRandomizer(SceneRandomizer):
             metadata["interrupted"] = True
             candidates = [obj for obj in metadata_objects if not obj["is_target"]]
             second = candidates[int(rng.integers(len(candidates)))]
-            metadata["prompt"] = f"Pick up the {target_selection['label']}."
             metadata["interruption"] = {
                 "kind": "clutter",
                 "delay_s": float(rng.uniform(1.0, 2.0)),
@@ -602,7 +602,7 @@ class GrabClutterRandomizer(SceneRandomizer):
                     f"Actually, put the {target_selection['label']} back where it was, "
                     f"then pick up the {second['label']} and place it in the bin."
                 ),
-                "reward_version": "interrupted_clutter_milestones_v3",
+                "reward_version": "interrupted_clutter_milestones_v4",
             }
             if env is not None:
                 env.prompt = metadata["prompt"]

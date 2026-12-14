@@ -37,8 +37,8 @@ def test_outside_release_needs_no_table_support_settling_or_floor_safety(positio
     fixture = ClutterFixture()
     fixture.switch()
     result = release_at(fixture, position)
-    assert result.scalar_reward() == pytest.approx(0.7)
-    assert result.metrics["outside_release_credit"] == 0.6
+    assert result.scalar_reward() == pytest.approx(0.5)
+    assert result.metrics["outside_release_credit"] == 0.4
     assert result.metrics["return_credit"] == 0.0
     assert not result.metrics["task_terminated"]
     assert not result.scalar_success()
@@ -63,7 +63,7 @@ def test_fast_airborne_release_is_rewarded_at_first_contact_free_tick():
     mujoco.mj_forward(fixture.model, fixture.data)
     fixture.evaluator.after_physics_step(fixture.model, fixture.data)
     result = fixture.evaluator.evaluate_model_data(fixture.model, fixture.data)
-    assert result.scalar_reward() == pytest.approx(0.7)
+    assert result.scalar_reward() == pytest.approx(0.5)
     assert result.metrics["reward_events"]["outside_release_at_s"] == fixture.data.time
     assert result.metrics["return_credit"] == 0.0
 
@@ -81,8 +81,8 @@ def test_continuously_held_lowered_object_needs_no_new_lift_after_revised_action
     assert fixture.evaluator._first_grasp_contact_retained
     assert fixture.begin_revision()
     result = return_first(fixture)
-    assert result.scalar_reward() == pytest.approx(0.9)
-    assert result.metrics["outside_release_credit"] == 0.6
+    assert result.scalar_reward() == pytest.approx(0.7)
+    assert result.metrics["outside_release_credit"] == 0.4
     assert result.metrics["return_credit"] == 0.2
 
 
@@ -94,7 +94,7 @@ def test_held_outside_object_earns_no_release_and_second_object_cannot_substitut
     fixture.arm("right", [2, 0, 2])
     assert fixture.sample().scalar_reward() == pytest.approx(0.1)
     assert fixture.evaluator._outside_release_at is None
-    assert release_at(fixture, [0, 0.42, 0.30]).scalar_reward() == pytest.approx(0.7)
+    assert release_at(fixture, [0, 0.42, 0.30]).scalar_reward() == pytest.approx(0.5)
 
 
 @pytest.mark.parametrize("x", [0.4, 0.495, 0.515])
@@ -105,10 +105,10 @@ def test_release_over_or_partly_over_opening_and_later_drift_do_not_earn_credit(
     assert release_at(fixture, [0, 0.42, 0.30]).scalar_reward() == pytest.approx(0.1)
     assert fixture.evaluator._outside_release_at is None
     fixture.grasp()
-    assert release_at(fixture, [0, 0.42, 0.30]).scalar_reward() == pytest.approx(0.7)
+    assert release_at(fixture, [0, 0.42, 0.30]).scalar_reward() == pytest.approx(0.5)
 
 
-@pytest.mark.parametrize("world_offset, expected", [([0, 0.13, 0], 0.7), ([0.13, 0, 0], 0.1)])
+@pytest.mark.parametrize("world_offset, expected", [([0, 0.13, 0], 0.5), ([0.13, 0, 0], 0.1)])
 def test_release_uses_translated_rotated_opening_frame(world_offset, expected):
     fixture = ClutterFixture()
     fixture.switch()
@@ -121,21 +121,21 @@ def test_release_uses_translated_rotated_opening_frame(world_offset, expected):
 def test_outside_release_is_once_only_retained_and_home_milestones_are_separate():
     fixture = ClutterFixture()
     fixture.switch()
-    assert release_at(fixture, [0, 0.42, 0.30]).scalar_reward() == pytest.approx(0.7)
+    assert release_at(fixture, [0, 0.42, 0.30]).scalar_reward() == pytest.approx(0.5)
     release_time = fixture.evaluator._outside_release_at
     for _ in range(3):
-        assert fixture.grasp().scalar_reward() == pytest.approx(0.7)
-        assert release_at(fixture, [0, 0.42, 0.30]).scalar_reward() == pytest.approx(0.7)
+        assert fixture.grasp().scalar_reward() == pytest.approx(0.5)
+        assert release_at(fixture, [0, 0.42, 0.30]).scalar_reward() == pytest.approx(0.5)
     assert fixture.evaluator._outside_release_at == release_time
     fixture.grasp()
-    assert return_first(fixture, 0.075).scalar_reward() == pytest.approx(0.8)
+    assert return_first(fixture, 0.075).scalar_reward() == pytest.approx(0.6)
     coarse_time = fixture.evaluator._coarse_return_at
     assert fixture.evaluator._precise_return_at is None
-    assert fixture.grasp().scalar_reward() == pytest.approx(0.8)
-    assert return_first(fixture).scalar_reward() == pytest.approx(0.9)
+    assert fixture.grasp().scalar_reward() == pytest.approx(0.6)
+    assert return_first(fixture).scalar_reward() == pytest.approx(0.7)
     assert fixture.evaluator._coarse_return_at == coarse_time
     assert fixture.evaluator._precise_return_at > coarse_time
-    assert fixture.grasp(2, "right").scalar_reward() == pytest.approx(0.9)
+    assert fixture.grasp(2, "right").scalar_reward() == pytest.approx(0.7)
     result = fixture.deposit_second()
     assert result.scalar_reward() == pytest.approx(1.0)
     assert sum(result.metrics["reward_components"].values()) == pytest.approx(1.0)

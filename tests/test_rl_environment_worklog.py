@@ -328,7 +328,7 @@ class InterruptedFixture(Fixture):
             model=self.model, spec=get_task_spec("rl_grab_specific_object_from_clutter")
         )
         metadata = {
-            "prompt": "Pick up the first object.",
+            "prompt": "Pick up the first object and place it in the bin.",
             "target_box_body": "conveyor_bin",
             "target_box_goal_site": "clutter_bin_goal",
             "target_box_floor_geom": "conveyor_bin_bottom",
@@ -339,7 +339,7 @@ class InterruptedFixture(Fixture):
                 "first_body": "conveyor_object_1",
                 "second_body": "conveyor_object_2",
                 "prompt": "Return the first object, then pick up the second and place it in the bin.",
-                "reward_version": "interrupted_clutter_milestones_v3",
+                "reward_version": "interrupted_clutter_milestones_v4",
             },
         }
         state = SimpleNamespace(metadata=metadata, object_states={})
@@ -372,7 +372,7 @@ def test_interrupted_clutter_home_milestones_and_one_shot_clock(distance, expect
     assert result.metrics["return_credit"] == expected
     assert fixture.evaluator._first_lift_at == first_time
     fixture.grasp(2)
-    assert fixture.sample().scalar_reward() == pytest.approx(0.1 + 0.6 + expected)
+    assert fixture.sample().scalar_reward() == pytest.approx(0.1 + 0.4 + expected)
     assert not fixture.sample().scalar_success()
 
 
@@ -489,7 +489,10 @@ def test_interruption_updates_the_runtime_prompt_once_without_replacing_native_t
     fixture = InterruptedFixture()
     runtime = make_task_runtime("rl_grab_specific_object_from_clutter", fixture.model, fixture.data)
     assert isinstance(runtime, InterruptedInstructionRuntime)
-    assert make_task_runtime("grab_specific_object_from_clutter", fixture.model, fixture.data) is None
+    assert (
+        type(make_task_runtime("grab_specific_object_from_clutter", fixture.model, fixture.data)).__name__
+        == "UninterruptedClutterRuntime"
+    )
     assert make_task_runtime("put_relative", fixture.model, fixture.data) is None
     episode = fixture.evaluator._episode
     state = SimpleNamespace(metadata={**episode, "interruption_initial_settled": True}, object_states={})

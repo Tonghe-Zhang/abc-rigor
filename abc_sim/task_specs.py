@@ -358,14 +358,14 @@ _TASK_SPECS: tuple[SimTaskSpec, ...] = (
     SimTaskSpec(
         name="rl_grab_specific_object_from_clutter",
         env_task="grab_clutter",
-        prompt="Pick up the requested object.",
+        prompt="Pick up the requested object and place it in the bin.",
         evaluator_name="rl_grab_clutter",
         reset_constraints=(("interrupted", True),),
     ),
     SimTaskSpec(
         name="grab_specific_object_from_clutter",
         env_task="grab_clutter",
-        prompt="grab the target object from the cluttered table and place it in the box",
+        prompt="Pick up the requested object and place it in the bin.",
         description="Grab the prompted target object from a cluttered tabletop full of distractors "
         "and place it in the target box.",
         evaluator_name="grab_clutter_target_in_box",
