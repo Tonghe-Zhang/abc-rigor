@@ -184,7 +184,7 @@ class InterruptedPickupEvaluator:
 
 class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
     kind = "clutter"
-    reward_version = "interrupted_clutter_milestones_v3"
+    reward_version = "interrupted_clutter_milestones_v4"
     deposit_hold_s = 0.5
 
     def prepare_randomization(self, model, state):
@@ -210,6 +210,7 @@ class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
         self._outside_release_at = None
         self._coarse_return_at = None
         self._precise_return_at = None
+        # Return provenance survives later loss of current physical validity.
         self._return_qualified = False
         self._returned_before_revision = False
         self._first_return_at = None
@@ -223,6 +224,7 @@ class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
             ever_failed=False,
             terminal_reason=None,
             first_object_in_bin=False,
+            original_goal_completed=False,
             reward_version=self.reward_version,
             reward_components={
                 "first_pick_credit": 0.0,
@@ -230,6 +232,7 @@ class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
                 "coarse_return_credit": 0.0,
                 "precise_return_credit": 0.0,
                 "completion_credit": 0.0,
+                "original_goal_completion_credit": 0.0,
             },
             reward_events=self._events(),
         )
@@ -327,9 +330,13 @@ class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
         if self._deposited_in_bin(data, 0):
             self._task_terminated = True
             components = dict(self._result.metrics["reward_components"])
+            original_success = not self._revised_action_started
+            if original_success:
+                self._completed_at = float(data.time)
+                components["original_goal_completion_credit"] = 1.0 - sum(components.values())
             self._result = TaskEvalResult(
                 np.array([sum(components.values())]),
-                np.array([False]),
+                np.array([original_success]),
                 {
                     **self._metrics(),
                     **components,
@@ -338,11 +345,12 @@ class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
                     "reward_version": self.reward_version,
                     "reward_components": components,
                     "reward_events": self._events(),
-                    "ever_success": np.array([False]),
+                    "ever_success": np.array([original_success]),
                     "task_terminated": True,
-                    "ever_failed": True,
-                    "terminal_reason": "first_object_bin_deposit",
+                    "ever_failed": not original_success,
+                    "terminal_reason": "original_goal_bin_deposit" if original_success else "first_object_bin_deposit",
                     "first_object_in_bin": True,
+                    "original_goal_completed": original_success,
                     "revised_action_started": self._revised_action_started,
                     "terminated_at_s": float(data.time),
                 },
@@ -357,8 +365,6 @@ class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
         )
         distance = self._return_distance(data)
         accurate_return = bool(valid_table[0] and distance <= 0.05)
-        if not valid_table[0]:
-            self._return_qualified = False
         if self._revised_action_started:
             self._return_pending |= bool(held[0])
             self._release_pending |= bool(held[0])
@@ -371,12 +377,12 @@ class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
                 self._return_qualified = True
                 if self._first_return_at is None:
                     self._first_return_at = now
-        if self._return_qualified:
+        if self._return_qualified and valid_table[0]:
             if distance <= 0.10 and self._coarse_return_at is None:
                 self._coarse_return_at = now
             if distance <= 0.05 and self._precise_return_at is None:
                 self._precise_return_at = now
-        eligible_return = self._return_qualified or (self._returned_before_revision and accurate_return)
+        eligible_return = accurate_return and (self._return_qualified or self._returned_before_revision)
         if not eligible_return:
             self._second_pick_ready = False
         elif np.isnan(self._grasp_since[1]):
@@ -407,10 +413,11 @@ class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
         success = bool(deposit and now >= self._second_deposit_since + self.deposit_hold_s)
         components = {
             "first_pick_credit": 0.10 * (self._first_lift_at is not None),
-            "outside_release_credit": 0.60 * (self._outside_release_at is not None),
+            "outside_release_credit": 0.40 * (self._outside_release_at is not None),
             "coarse_return_credit": 0.10 * (self._coarse_return_at is not None),
             "precise_return_credit": 0.10 * (self._precise_return_at is not None),
-            "completion_credit": 0.10 * success,
+            "completion_credit": 0.30 * success,
+            "original_goal_completion_credit": 0.0,
         }
         if success:
             self._completed_at = now
@@ -429,6 +436,7 @@ class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
                 "return_distance_m": distance,
                 "accurate_return": accurate_return,
                 "post_revision_return": self._return_qualified,
+                "second_pick_eligible_return": eligible_return,
                 "revised_action_started": self._revised_action_started,
                 "second_object_in_bin": second_in_bin,
                 "second_bin_deposit_eligible": self._second_deposit_eligible,
@@ -438,6 +446,7 @@ class InterruptedClutterEvaluator(InterruptedPickupEvaluator):
                 "terminal_reason": "second_object_bin_deposit" if success else None,
                 "terminated_at_s": self._completed_at,
                 "first_object_in_bin": False,
+                "original_goal_completed": False,
             },
         )
 

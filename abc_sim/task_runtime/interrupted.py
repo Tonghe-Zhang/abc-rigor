@@ -13,6 +13,88 @@ from abc_sim.task_eval.interrupted import InterruptedPickupEvaluator
 _OBSERVATION_GENERATIONS = itertools.count()
 
 
+def _settle_pickup_scene(model, data, randomization, first_body):
+    # Store the actual settled initial scene, so return-to-origin does not
+    # use a mesh's unsettled spawn center. Replay restores these same poses.
+    if not randomization.metadata.get("interruption_initial_settled", False):
+        start_time = float(data.time)
+        reset_qpos = data.qpos.copy()
+        first = model.body(first_body).id
+        joint = int(model.body_jntadr[first])
+        dof = int(model.jnt_dofadr[joint])
+        stable_since = None
+        for _ in range(int(np.ceil(2.0 / model.opt.timestep))):
+            mujoco.mj_step(model, data)
+            velocity = data.qvel[dof : dof + 6]
+            table = model.geom("table_plane").id
+            table_supported = any(
+                contact.dist <= 0
+                and (
+                    (int(contact.geom1) == table and int(model.geom_bodyid[contact.geom2]) == first)
+                    or (int(contact.geom2) == table and int(model.geom_bodyid[contact.geom1]) == first)
+                )
+                for contact in data.contact[: data.ncon]
+            )
+            stable = table_supported and np.linalg.norm(velocity[:3]) <= 0.01 and np.linalg.norm(velocity[3:]) <= 0.10
+            if stable:
+                if stable_since is None:
+                    stable_since = float(data.time)
+                if data.time >= stable_since + 0.25:
+                    break
+            else:
+                stable_since = None
+        else:
+            raise RuntimeError("Pickup task target did not settle before reset.")
+        data.time = start_time
+        settled_poses = {}
+        for joint_name, pose in randomization.object_states.items():
+            address = int(model.jnt_qposadr[model.joint(joint_name).id])
+            pose["pos"] = data.qpos[address : address + 3].tolist()
+            pose["quat"] = data.qpos[address + 3 : address + 7].tolist()
+            settled_poses[address] = data.qpos[address : address + 7].copy()
+        data.qpos[:] = reset_qpos
+        for address, values in settled_poses.items():
+            data.qpos[address : address + 7] = values
+        data.qvel[:] = 0.0
+        mujoco.mj_forward(model, data)
+        randomization.metadata["interruption_initial_settled"] = True
+
+
+class UninterruptedClutterRuntime:
+    """Start the original clutter objective from the shared settled scene."""
+
+    def __init__(self):
+        self._randomization = None
+
+    def bind(self, model, data):
+        pass
+
+    def after_reset(self, model, data, *, randomization=None):
+        self._randomization = None
+        if randomization is None:
+            # A native static reset keeps its default scene and task prompt.
+            return
+        version = randomization.metadata.get("initial_scene_version")
+        if version is not None:
+            if version != "clutter_settled_v1":
+                raise ValueError("Unsupported clutter initial scene version.")
+            _settle_pickup_scene(model, data, randomization, randomization.metadata["target_object"])
+        # Unmarked legacy recordings retain their exact restored poses.
+        self._randomization = copy.deepcopy(randomization)
+
+    def retained_randomization(self):
+        return copy.deepcopy(self._randomization)
+
+    def before_step(self, model, data):
+        pass
+
+    def after_step(self, model, data):
+        pass
+
+    def debug_state(self):
+        return {"recorded_initial_scene": self._randomization is not None}
+
+
 class InterruptedInstructionRuntime:
     def bind(self, model, data):
         pass
@@ -37,52 +119,7 @@ class InterruptedInstructionRuntime:
         self._relative = episode["interruption"]["kind"] == "relative"
         self._observation_generation = next(_OBSERVATION_GENERATIONS)
         self._revised_observed = False
-        # Store the actual settled initial scene, so return-to-origin does not
-        # use a mesh's unsettled spawn center. Replay restores these same poses.
-        if not randomization.metadata.get("interruption_initial_settled", False):
-            start_time = float(data.time)
-            reset_qpos = data.qpos.copy()
-            first = model.body(episode["interruption"]["first_body"]).id
-            joint = int(model.body_jntadr[first])
-            dof = int(model.jnt_dofadr[joint])
-            stable_since = None
-            for _ in range(int(np.ceil(2.0 / model.opt.timestep))):
-                mujoco.mj_step(model, data)
-                velocity = data.qvel[dof : dof + 6]
-                table = model.geom("table_plane").id
-                table_supported = any(
-                    contact.dist <= 0
-                    and (
-                        (int(contact.geom1) == table and int(model.geom_bodyid[contact.geom2]) == first)
-                        or (int(contact.geom2) == table and int(model.geom_bodyid[contact.geom1]) == first)
-                    )
-                    for contact in data.contact[: data.ncon]
-                )
-                stable = (
-                    table_supported and np.linalg.norm(velocity[:3]) <= 0.01 and np.linalg.norm(velocity[3:]) <= 0.10
-                )
-                if stable:
-                    if stable_since is None:
-                        stable_since = float(data.time)
-                    if data.time >= stable_since + 0.25:
-                        break
-                else:
-                    stable_since = None
-            else:
-                raise RuntimeError("Interrupted task target did not settle before reset.")
-            data.time = start_time
-            settled_poses = {}
-            for joint_name, pose in randomization.object_states.items():
-                address = int(model.jnt_qposadr[model.joint(joint_name).id])
-                pose["pos"] = data.qpos[address : address + 3].tolist()
-                pose["quat"] = data.qpos[address + 3 : address + 7].tolist()
-                settled_poses[address] = data.qpos[address : address + 7].copy()
-            data.qpos[:] = reset_qpos
-            for address, values in settled_poses.items():
-                data.qpos[address : address + 7] = values
-            data.qvel[:] = 0.0
-            mujoco.mj_forward(model, data)
-            randomization.metadata["interruption_initial_settled"] = True
+        _settle_pickup_scene(model, data, randomization, episode["interruption"]["first_body"])
         episode["object_states"] = copy.deepcopy(randomization.object_states)
         self._randomization = copy.deepcopy(randomization)
 

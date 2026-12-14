@@ -10,7 +10,10 @@ from abc_sim.task_registry import resolve_env_task_name
 from abc_sim.task_runtime.ball_tray import BallTrayBalancingRuntime
 from abc_sim.task_runtime.base import TaskRuntime
 from abc_sim.task_runtime.conveyor_pick import ConveyorPickRuntime
-from abc_sim.task_runtime.interrupted import InterruptedInstructionRuntime
+from abc_sim.task_runtime.interrupted import (
+    InterruptedInstructionRuntime,
+    UninterruptedClutterRuntime,
+)
 from abc_sim.task_runtime.multi_drawer import MultiDrawerSearchRuntime
 from abc_sim.task_runtime.rl_conveyor import RLConveyorRuntime
 from abc_sim.task_runtime.shell_game import ShellGameRuntime
@@ -23,6 +26,7 @@ _TASK_RUNTIMES: dict[str, TaskRuntimeFactory] = {
     "shell_game": ShellGameRuntime,
     "sticky_note_instruction": StickyNoteRuntime,
     "rl_grab_specific_object_from_clutter": InterruptedInstructionRuntime,
+    "grab_specific_object_from_clutter": UninterruptedClutterRuntime,
     "rl_put_relative": InterruptedInstructionRuntime,
     "ball_tray_balancing": BallTrayBalancingRuntime,
     "conveyor_pick": ConveyorPickRuntime,
