@@ -77,9 +77,7 @@ _GRAB_CLUTTER_TARGET_BOX_YAW_RANGE = (-np.pi, np.pi)
 _GRAB_CLUTTER_TARGET_BOX_VISUAL_STYLE = "low_poly_crate"
 _GRAB_CLUTTER_ALLOWED_TABLE_GEOMS = {"table_plane", "floor_collision"}
 _GRAB_CLUTTER_OBJECT_SLOTS: tuple[tuple[float, float], ...] = tuple(
-    (x, y)
-    for y in (0.30, 0.15, 0.0, -0.15, -0.30)
-    for x in (0.43, 0.515, 0.60, 0.685, 0.77)
+    (x, y) for y in (0.30, 0.15, 0.0, -0.15, -0.30) for x in (0.43, 0.515, 0.60, 0.685, 0.77)
 )
 _GRAB_CLUTTER_HOME_KEY_RE = _PUT_RELATIVE_HOME_KEY_RE
 _GRAB_CLUTTER_TARGET_BOX_BODY_RE = re.compile(
@@ -97,10 +95,7 @@ def _grab_clutter_get_variants(category: str) -> list[_Path]:
         if not variant_dir.is_dir() or not (variant_dir / "model.xml").is_file():
             continue
         _put_relative_variant_metrics(variant_dir)
-        if (
-            _grab_clutter_variant_used_mesh_bytes(variant_dir)
-            <= _GRAB_CLUTTER_MAX_USED_MESH_BYTES
-        ):
+        if _grab_clutter_variant_used_mesh_bytes(variant_dir) <= _GRAB_CLUTTER_MAX_USED_MESH_BYTES:
             variants.append(variant_dir)
 
     if not variants:
@@ -110,15 +105,9 @@ def _grab_clutter_get_variants(category: str) -> list[_Path]:
 
 def _grab_clutter_variant_used_mesh_bytes(variant_dir: _Path) -> int:
     parsed = _inhand_parse_model_xml(variant_dir)
-    used_mesh_names = {
-        visual_geom["mesh"]
-        for visual_geom in parsed["vis_geoms"]
-        if visual_geom["mesh"]
-    }
+    used_mesh_names = {visual_geom["mesh"] for visual_geom in parsed["vis_geoms"] if visual_geom["mesh"]}
     used_mesh_names.update(
-        collision_geom["mesh"]
-        for collision_geom in parsed["col_geoms"]
-        if collision_geom.get("mesh")
+        collision_geom["mesh"] for collision_geom in parsed["col_geoms"] if collision_geom.get("mesh")
     )
     total_bytes = 0
     for mesh in parsed["meshes"]:
@@ -137,10 +126,7 @@ def _grab_clutter_scaled_float_attr(value: str, factor: float) -> str:
 def _grab_clutter_variant_metrics(variant_dir: _Path, scale_factor: float) -> dict[str, float]:
     metrics = _put_relative_variant_metrics(variant_dir)
     return {
-        "spawn_z": float(
-            _PUT_RELATIVE_TABLE_Z
-            + (float(metrics["spawn_z"]) - _PUT_RELATIVE_TABLE_Z) * scale_factor
-        ),
+        "spawn_z": float(_PUT_RELATIVE_TABLE_Z + (float(metrics["spawn_z"]) - _PUT_RELATIVE_TABLE_Z) * scale_factor),
         "footprint_radius": float(metrics["footprint_radius"]) * scale_factor,
     }
 
@@ -155,8 +141,8 @@ def _grab_clutter_replace_object_block(base_text: str, object_xml: str) -> str:
 
 
 def _grab_clutter_replace_target_box_pose(base_text: str, target_box: dict[str, Any]) -> str:
-    pos = f'{float(target_box["x"]):.4f} {float(target_box["y"]):.4f} {float(target_box["z"]):.4f}'
-    quat = f'{float(target_box["qw"]):.6f} 0 0 {float(target_box["qz"]):.6f}'
+    pos = f"{float(target_box['x']):.4f} {float(target_box['y']):.4f} {float(target_box['z']):.4f}"
+    quat = f"{float(target_box['qw']):.6f} 0 0 {float(target_box['qz']):.6f}"
     replaced, count = _GRAB_CLUTTER_TARGET_BOX_BODY_RE.subn(
         lambda match: match.group(1) + pos + match.group(3) + quat + match.group(5),
         base_text,
@@ -173,13 +159,13 @@ def _grab_clutter_replace_home_qpos(
     target_box: dict[str, Any],
 ) -> str:
     qpos_lines = [
-        f'{float(target_box["x"]):.4f} {float(target_box["y"]):.4f} {float(target_box["z"]):.4f} '
-        f'{float(target_box["qw"]):.6f} 0 0 {float(target_box["qz"]):.6f}'
+        f"{float(target_box['x']):.4f} {float(target_box['y']):.4f} {float(target_box['z']):.4f} "
+        f"{float(target_box['qw']):.6f} 0 0 {float(target_box['qz']):.6f}"
     ]
     for selection in selections:
         qpos_lines.append(
-            f'{float(selection["x"]):.4f} {float(selection["y"]):.4f} {float(selection["z"]):.4f} '
-            f'{float(selection["qw"]):.6f} 0 0 {float(selection["qz"]):.6f}'
+            f"{float(selection['x']):.4f} {float(selection['y']):.4f} {float(selection['z']):.4f} "
+            f"{float(selection['qw']):.6f} 0 0 {float(selection['qz']):.6f}"
         )
     qpos_lines.append(_COUNT_BOX_ARM_QPOS)
     qpos = "\n            ".join(qpos_lines)
@@ -212,15 +198,9 @@ def _grab_clutter_build_xml(
         scale_factor = float(selection.get("scale_factor", 1.0))
         parsed = _inhand_parse_model_xml(variant_dir)
         prefix = name
-        used_mesh_names = {
-            visual_geom["mesh"]
-            for visual_geom in parsed["vis_geoms"]
-            if visual_geom["mesh"]
-        }
+        used_mesh_names = {visual_geom["mesh"] for visual_geom in parsed["vis_geoms"] if visual_geom["mesh"]}
         used_mesh_names.update(
-            collision_geom["mesh"]
-            for collision_geom in parsed["col_geoms"]
-            if collision_geom.get("mesh")
+            collision_geom["mesh"] for collision_geom in parsed["col_geoms"] if collision_geom.get("mesh")
         )
 
         lines_asset.append(f"    <!-- Grab clutter object: {category}/{variant_dir.name} -->")
@@ -232,8 +212,7 @@ def _grab_clutter_build_xml(
                 extra["scale"] = _scaled_mesh_attr(extra.get("scale"), scale_factor)
             extra_str = "".join(f' {key}="{value}"' for key, value in extra.items())
             lines_asset.append(
-                f'    <mesh file="{variant_dir / mesh["file"]}"'
-                f' name="{prefix}_{mesh["name"]}"{extra_str}/>'
+                f'    <mesh file="{variant_dir / mesh["file"]}" name="{prefix}_{mesh["name"]}"{extra_str}/>'
             )
         for texture in parsed["textures"]:
             lines_asset.append(
@@ -255,21 +234,15 @@ def _grab_clutter_build_xml(
         lines_body.extend(
             [
                 f"    <!-- Grab clutter object: {category}/{variant_dir.name} -->",
-                f'    <body name="{name}" pos="{float(selection["x"]):.4f} {float(selection["y"]):.4f} {float(selection["z"]):.4f}" quat="{float(selection["qw"]):.6f} 0 0 {float(selection["qz"]):.6f}">',
+                f'    <body name="{name}" pos="{float(selection["x"]):.4f} '
+                f'{float(selection["y"]):.4f} {float(selection["z"]):.4f}" '
+                f'quat="{float(selection["qw"]):.6f} 0 0 {float(selection["qz"]):.6f}">',
                 f'      <joint name="{joint_name}" class="clutter_object"/>',
             ]
         )
         for visual_index, visual_geom in enumerate(parsed["vis_geoms"]):
-            mesh_attr = (
-                f'mesh="{prefix}_{visual_geom["mesh"]}"'
-                if visual_geom["mesh"]
-                else ""
-            )
-            mat_attr = (
-                f' material="{prefix}_{visual_geom["material"]}"'
-                if visual_geom["material"]
-                else ""
-            )
+            mesh_attr = f'mesh="{prefix}_{visual_geom["mesh"]}"' if visual_geom["mesh"] else ""
+            mat_attr = f' material="{prefix}_{visual_geom["material"]}"' if visual_geom["material"] else ""
             lines_body.append(
                 f'      <geom name="{name}_visual_{visual_index}" type="mesh"'
                 f' {mesh_attr}{mat_attr} contype="0" conaffinity="0" group="2"'
@@ -288,7 +261,7 @@ def _grab_clutter_build_xml(
                 elif key in {"pos", "size", "fromto"} and abs(scale_factor - 1.0) > 1e-9:
                     attrs[key] = _grab_clutter_scaled_float_attr(value, scale_factor)
                 elif key == "mass" and abs(scale_factor - 1.0) > 1e-9:
-                    attrs[key] = f"{float(value) * scale_factor ** 3:.9g}"
+                    attrs[key] = f"{float(value) * scale_factor**3:.9g}"
                 else:
                     attrs[key] = value
             attrs.setdefault("type", "mesh")
@@ -337,9 +310,7 @@ class GrabClutterRandomizer(SceneRandomizer):
         categories = list(_GRAB_CLUTTER_OBJECT_CATEGORIES)
         rng.shuffle(categories)
         object_count_min, object_count_max = _GRAB_CLUTTER_OBJECT_COUNT_RANGE
-        object_count = int(
-            rng.integers(object_count_min, min(object_count_max, len(categories)) + 1)
-        )
+        object_count = int(rng.integers(object_count_min, min(object_count_max, len(categories)) + 1))
         categories = categories[:object_count]
         target_category = categories[int(rng.integers(0, len(categories)))]
 
@@ -539,7 +510,7 @@ class GrabClutterRandomizer(SceneRandomizer):
         for _ in range(max_tries):
             selections, target_selection = self._sample_selections(rng)
             target_box = self._sample_target_box(rng)
-            prompt = f'grab the {target_selection["label"]} and place it in the box'
+            prompt = f"grab the {target_selection['label']} and place it in the box"
             xml = _grab_clutter_build_xml(selections, target_box)
             xml = _count_box_apply_scene_transforms(
                 xml,
@@ -611,14 +582,81 @@ class GrabClutterRandomizer(SceneRandomizer):
             "target_box_body": _GRAB_CLUTTER_TARGET_BOX_BODY,
             "target_box_joint": _GRAB_CLUTTER_TARGET_BOX_JOINT,
             "target_box_goal_site": "grab_clutter_target_box_goal_region",
+            "target_box_floor_geom": "grab_clutter_target_box_floor",
             "target_box_scale_factor": target_box["scale_factor"],
             "target_box_visual_style": target_box["visual_style"],
             "target_box_perimeter_side": target_box["perimeter_side"],
             "objects": metadata_objects,
         }
+        if request is not None and request.get("interrupted", False):
+            metadata["interrupted"] = True
+            candidates = [obj for obj in metadata_objects if not obj["is_target"]]
+            second = candidates[int(rng.integers(len(candidates)))]
+            metadata["prompt"] = f"Pick up the {target_selection['label']}."
+            metadata["interruption"] = {
+                "kind": "clutter",
+                "delay_s": float(rng.uniform(1.0, 2.0)),
+                "first_body": target_selection["name"],
+                "second_body": second["name"],
+                "prompt": (
+                    f"Actually, put the {target_selection['label']} back where it was, "
+                    f"then pick up the {second['label']} and place it in the bin."
+                ),
+                "reward_version": "interrupted_clutter_bin_v2",
+            }
+            if env is not None:
+                env.prompt = metadata["prompt"]
         return RandomizationState(
             seed=seed or 0,
             object_states=object_states,
             scale_states={_GRAB_CLUTTER_TARGET_BOX_JOINT: float(target_box["scale_factor"])},
             metadata=metadata,
         )
+
+    def _replay_selections(self, state):
+        selections = []
+        for item in state.metadata["objects"]:
+            variants = {path.name: path for path in self._get_variants(item["category"])}
+            if item["variant"] not in variants:
+                raise ValueError("Recorded clutter asset is not in the category pool.")
+            pose = state.object_states[item["joint"]]
+            selections.append(
+                {
+                    **item,
+                    "variant_dir": str(variants[item["variant"]]),
+                    "x": pose["pos"][0],
+                    "y": pose["pos"][1],
+                    "z": pose["pos"][2],
+                    "qw": pose["quat"][0],
+                    "qz": pose["quat"][3],
+                }
+            )
+        pose = state.object_states[_GRAB_CLUTTER_TARGET_BOX_JOINT]
+        box = {
+            "x": pose["pos"][0],
+            "y": pose["pos"][1],
+            "z": pose["pos"][2],
+            "qw": pose["quat"][0],
+            "qz": pose["quat"][3],
+            "scale_factor": state.metadata["target_box_scale_factor"],
+            "visual_style": state.metadata["target_box_visual_style"],
+        }
+        return selections, box
+
+    def _validate_scene(self, model, state):
+        self._replay_selections(state)
+
+    def _restore_scene(self, model, data, state):
+        if self._env_ref is None:
+            raise ValueError("Clutter replay needs a bound native environment.")
+        selections, box = self._replay_selections(state)
+        xml = _count_box_apply_scene_transforms(
+            _grab_clutter_build_xml(selections, box), self._scene_xml_transform_options
+        )
+        env = self._env_ref
+        robot = env._get_reset_robot_qpos()
+        env.reload_from_xml(xml)
+        env._set_robot_qpos(robot)
+        self._apply_states(env.model, env.data, state.object_states)
+        mujoco.mj_forward(env.model, env.data)
+        return state

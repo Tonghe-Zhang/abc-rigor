@@ -8,7 +8,6 @@ from unittest.mock import Mock, patch
 
 import mujoco
 import numpy as np
-
 from abc_sim.batched_env import BatchedWarpYAMEnv, model_signature
 from abc_sim.rendering.replay.renderer import (
     PER_EPISODE_MODEL_FIELD_DTYPES,
@@ -66,6 +65,23 @@ def _runtime(model, nworld):
 
 
 class TextureSyncTest(unittest.TestCase):
+    def test_material_finish_changes_reach_persistent_worlds(self):
+        model = mujoco.MjModel.from_xml_string(_SCENE)
+        runtime = _runtime(model, 2)
+        for specular, shininess in ((0.8, 0.8), (0.05, 0.05), (0.12, 0.18)):
+            model.mat_specular[:] = specular
+            model.mat_shininess[:] = shininess
+            runtime.sync_model_from_mujoco()
+            np.testing.assert_allclose(runtime.m_warp.mat_specular.values, specular)
+            np.testing.assert_allclose(runtime.m_warp.mat_shininess.values, shininess)
+        per_world = {
+            "mat_specular": np.array([[0.8], [0.05]]),
+            "mat_shininess": np.array([[0.8], [0.05]]),
+        }
+        runtime.sync_model_from_mujoco(per_world)
+        for name, expected in per_world.items():
+            np.testing.assert_allclose(getattr(runtime.m_warp, name).values, expected)
+
     def test_persistent_world_updates_texture_and_restores_untextured_material(self):
         model = mujoco.MjModel.from_xml_string(_SCENE)
         runtime = _runtime(model, 1)
@@ -76,9 +92,7 @@ class TextureSyncTest(unittest.TestCase):
                 runtime.sync_model_from_mujoco()
                 self.assertIs(runtime.m_warp.mat_texid, texture_field)
                 self.assertEqual(texture_field.dtype, np.int32)
-                np.testing.assert_array_equal(
-                    texture_field.values, model.mat_texid[None]
-                )
+                np.testing.assert_array_equal(texture_field.values, model.mat_texid[None])
 
     def test_world_snapshots_keep_distinct_ids_when_cpu_model_holds_last_world(self):
         model = mujoco.MjModel.from_xml_string(_SCENE)
@@ -129,20 +143,14 @@ class TextureSyncTest(unittest.TestCase):
         for seeds in ([0, 1, 2], [2, 0, 1]):
             batch.reset(seeds)
             expected = [texture_choices[seed] for seed in seeds]
-            np.testing.assert_array_equal(
-                batch._runtime.m_warp.mat_texid.values[:, 0, _RGB], expected
-            )
-            self.assertEqual(
-                batch.prompts, [f"texture {texture}" for texture in expected]
-            )
+            np.testing.assert_array_equal(batch._runtime.m_warp.mat_texid.values[:, 0, _RGB], expected)
+            self.assertEqual(batch.prompts, [f"texture {texture}" for texture in expected])
 
     def test_background_sets_preserve_captured_task_textures_in_every_world(self):
         batch = BatchedWarpYAMEnv.__new__(BatchedWarpYAMEnv)
         batch.num_worlds = 3
         batch._background_sets = 2
-        assignments = np.full(
-            (3, 3, int(mujoco.mjtTextureRole.mjNTEXROLE)), -1, dtype=np.int32
-        )
+        assignments = np.full((3, 3, int(mujoco.mjtTextureRole.mjNTEXROLE)), -1, dtype=np.int32)
         assignments[:, 2, _RGB] = [2, 3, -1]
         original = assignments.copy()
         cpu_assignments = assignments[1].copy()
@@ -151,10 +159,7 @@ class TextureSyncTest(unittest.TestCase):
         batch._runtime = SimpleNamespace(mjm=model, set_mat_texid=Mock())
         batch._renderer = SimpleNamespace(update_textures=Mock())
         slots = ("wall", "table")
-        draws = [
-            (index, {slot: np.full((2, 2, 3), index, dtype=np.uint8) for slot in slots})
-            for index in range(2)
-        ]
+        draws = [(index, {slot: np.full((2, 2, 3), index, dtype=np.uint8) for slot in slots}) for index in range(2)]
         batch._background = SimpleNamespace(
             draw_sets=Mock(return_value=draws),
             mjwarp_gain=lambda slot: 1.0,
@@ -182,9 +187,7 @@ class TextureSyncTest(unittest.TestCase):
         np.testing.assert_array_equal(model.mat_texid, original_cpu)
         self.assertEqual(actual.dtype, np.int32)
         self.assertEqual(batch.background_info, [{"set": 0}, {"set": 1}, {"set": 0}])
-        self.assertEqual(
-            set(batch._renderer.update_textures.call_args.args[0]), {0, 1, 4, 5}
-        )
+        self.assertEqual(set(batch._renderer.update_textures.call_args.args[0]), {0, 1, 4, 5})
 
 
 if __name__ == "__main__":

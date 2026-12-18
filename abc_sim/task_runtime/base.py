@@ -77,3 +77,11 @@ class TaskProgressRuntime(TaskRuntime, Protocol):
 
     def on_task_evaluation(self, result: TaskEvalResult) -> None:
         """Consume the source's latest progress without observing physics again."""
+
+
+@runtime_checkable
+class TaskTextureRuntime(Protocol):
+    """Declare model textures rewritten by a task's reset hook."""
+
+    def changed_texture_ids(self) -> tuple[int, ...]:
+        """Return texture identifiers that must reach the renderer before observations."""

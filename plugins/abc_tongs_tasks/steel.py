@@ -145,12 +145,13 @@ def _handle(spec, side: str) -> None:
     half_x, half_y, half_z = web.size
     center = np.asarray(web.pos)
     xradius, zradius = 0.81 * half_x, 0.69 * half_z
-    angle = np.linspace(0, 2 * np.pi, 81)[:-1]
+    # Sixteen shared visual/contact edges bound the steel rim to sixteen convex pieces.
+    angle = np.array([0, 4, 8, 14, 20, 26, 32, 36, 40, 44, 48, 54, 60, 66, 72, 76]) * np.pi / 40
     # A rounded rectangular insert lies flush with the calibrated grip plane.
     outline_x = center[0] + xradius * np.sign(np.cos(angle)) * np.abs(np.cos(angle)) ** 0.35
-    outline_z = zradius * np.sin(angle)
+    outline_z = center[2] + zradius * np.sin(angle)
     outer = center[1] + sign * (half_y + 0.00003)
-    vertices = [(center[0], outer, 0)] + list(zip(outline_x, np.full(len(angle), outer), outline_z))
+    vertices = [(center[0], outer, center[2])] + list(zip(outline_x, np.full(len(angle), outer), outline_z))
     vertices += [(x, y - sign * 0.0004, z) for x, y, z in vertices]
     count = len(angle) + 1
     faces = []
@@ -170,7 +171,59 @@ def _handle(spec, side: str) -> None:
     geom = body.add_geom()
     geom.name, geom.meshname, geom.material = mesh.name, mesh.name, "tongs_black_grip"
     geom.type = mujoco.mjtGeom.mjGEOM_MESH
-    geom.mass, geom.contype, geom.conaffinity, geom.group = 0, 0, 0, 1
+    contact = (
+        "friction",
+        "condim",
+        "solref",
+        "solimp",
+        "margin",
+        "gap",
+        "contype",
+        "conaffinity",
+        "priority",
+    )
+    for attribute in contact:
+        setattr(geom, attribute, getattr(web, attribute))
+    geom.mass, geom.group = 0, 1
+
+    # The backing stops at the insert's inner face. Each rim wedge fills the
+    # exposed steel outside one insert edge, without steel beneath its contact face.
+    inner_depth = half_y + 0.00003 - 0.0004
+    backing = body.add_geom()
+    backing.name = f"tongs_arm{side}_steel_backing"
+    backing.type = mujoco.mjtGeom.mjGEOM_BOX
+    backing.size = [half_x, (half_y + inner_depth) / 2, half_z]
+    backing.pos = center + [0, sign * (inner_depth - half_y) / 2, 0]
+    for attribute in contact:
+        setattr(backing, attribute, getattr(web, attribute))
+    backing.mass, backing.group, backing.rgba = 0, 3, [0, 0, 0, 0]
+
+    outline = np.column_stack((outline_x - center[0], outline_z - center[2]))
+    perimeter = outline / np.max(np.abs(outline) / [half_x, half_z], axis=1)[:, None]
+    angles = np.mod(np.arctan2(outline[:, 1], outline[:, 0]), 2 * np.pi)
+    corners = np.array([[half_x, half_z], [-half_x, half_z], [-half_x, -half_z], [half_x, -half_z]])
+    corner_angles = np.mod(np.arctan2(corners[:, 1], corners[:, 0]), 2 * np.pi)
+    for i in range(len(outline)):
+        following = (i + 1) % len(outline)
+        end = angles[following] if following else 2 * np.pi
+        between = corners[(corner_angles > angles[i]) & (corner_angles < end)]
+        polygon = np.vstack((outline[i], perimeter[i], between, perimeter[following], outline[following]))
+        rim_mesh = spec.add_mesh(name=f"tongs_arm{side}_steel_rim_mesh_{i}")
+        rim_mesh.uservert = [
+            coordinate
+            for depth in (inner_depth, half_y)
+            for x, z in polygon
+            for coordinate in (center[0] + x, center[1] + sign * depth, center[2] + z)
+        ]
+        rim = body.add_geom()
+        rim.name, rim.meshname = f"tongs_arm{side}_steel_rim_{i}", rim_mesh.name
+        rim.type = mujoco.mjtGeom.mjGEOM_MESH
+        for attribute in contact:
+            setattr(rim, attribute, getattr(web, attribute))
+        rim.mass, rim.group, rim.rgba = 0, 3, [0, 0, 0, 0]
+
+    # Keep the calibrated steel mass, COM and inertia on the original geometry.
+    web.contype, web.conaffinity = 0, 0
 
 
 def finish_steel_tongs(spec: mujoco.MjSpec, params: dict, rigid: bool) -> None:

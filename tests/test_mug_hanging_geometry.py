@@ -1,14 +1,24 @@
 """Real asset geometry, scale, finite insertion and public reset contracts."""
 
+import json
 import unittest
+from copy import deepcopy
+from dataclasses import replace
+from unittest.mock import patch
 
 import mujoco
 import numpy as np
 from abc_sim import make_env
 from abc_sim.batched_env import BatchedWarpYAMEnv
 from abc_sim.randomization.assets.mugs import _build_mug_scene_xml
+from abc_sim.randomization.core import RandomizationSamplingError, RandomizationState
+from abc_sim.randomization.requests import MugResetRequest
+from abc_sim.randomization.tasks.mugs import MugTreeRandomizer
 from abc_sim.task_eval.contacts import subtree_geom_ids
-from abc_sim.task_eval.mug_hanging_geometry import measure_handle_aperture, measure_rack_pegs
+from abc_sim.task_eval.mug_hanging_geometry import (
+    measure_handle_aperture,
+    measure_rack_pegs,
+)
 from abc_sim.task_specs import get_task_spec
 
 # Interior handle points measured in the nominal assets, in local YZ meters.
@@ -66,6 +76,25 @@ def threaded(model, data, peg, aperture):
 
 
 class MugHangingGeometryTests(unittest.TestCase):
+    def test_public_task_fixes_three_mugs_without_removing_variant_controls(self):
+        spec = get_task_spec("hang_mug_on_mug_rack")
+        self.assertEqual(spec.reset_request_options()["mug_count"], 3)
+        for request in (
+            None,
+            {"randomize_scales": False},
+            MugResetRequest(mug_variant="mug_0"),
+        ):
+            with self.subTest(request=request):
+                resolved = spec.resolve_reset_request(request)
+                self.assertEqual(resolved["mug_count"], 3)
+        for count in (1, 2, 4):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, "mug_count=3"):
+                spec.resolve_reset_request({"mug_count": count})
+        for metadata in ({}, {"mug_count": 1}, {"mug_count": 2}):
+            with self.subTest(metadata=metadata), self.assertRaises(ValueError):
+                spec.validate_replay_metadata(metadata)
+        spec.validate_replay_metadata({"mug_count": 3})
+
     def test_all_sampled_styles_fit_real_branches_at_both_scale_limits(self):
         for variant, point in HANDLE_POINTS.items():
             for scale in (0.9, 1.1):
@@ -150,13 +179,117 @@ class MugHangingGeometryTests(unittest.TestCase):
         try:
             for seed in (0, 11, 31):
                 with self.subTest(seed=seed):
-                    env.reset(seed=seed)
+                    _, info = env.reset(seed=seed)
+                    state = info["randomization"]
+                    self.assertEqual(state.metadata["mug_count"], 3)
+                    self.assertEqual(len(state.metadata["mug_variants"]), 3)
+                    self.assertFalse(state.metadata.get("mug_count_reduced", False))
+                    self.assertEqual(
+                        set(state.metadata["mug_variants"]) - {f"mug_{i}" for i in HANDLE_POINTS},
+                        set(),
+                    )
+                    self.assertEqual(env.evaluate_task().metrics["num_active_mugs"][0], 3)
+                    for index in (1, 2, 3):
+                        self.assertIn(f"mug_{index}_jnt", state.object_states)
+                        self.assertGreaterEqual(env.model.joint(f"mug_{index}_jnt").id, 0)
                     self.assertEqual(env.evaluate_task().scalar_reward(), 0)
                     env.advance_physics(17)
                     self.assertEqual(env.evaluate_task().scalar_reward(), 0)
                     self.assertEqual(env.evaluate_task().metrics["evaluator_revision"], "abc-mug-hanging-v2")
             with self.assertRaisesRegex(NotImplementedError, "solved contacts"):
                 BatchedWarpYAMEnv(env, num_worlds=2, camera_height=8, camera_width=8)
+        finally:
+            env.close()
+
+    def test_placement_retry_preserves_all_three_mugs_and_fails_loudly_if_exhausted(self):
+        env = make_env("hang_mug_on_mug_rack", render_cameras=False, chunk_dim=1)
+        try:
+            randomizer = env._task_randomizer
+            with patch.object(randomizer, "_try_randomize_pose_with_rng", return_value=None):
+                _, info = env.reset(seed=11)
+            state = info["randomization"]
+            self.assertEqual(state.metadata["mug_count"], 3)
+            self.assertEqual(len(state.metadata["mug_variants"]), 3)
+            self.assertFalse(state.metadata.get("mug_count_reduced", False))
+            self.assertEqual(env.evaluate_task().metrics["num_active_mugs"][0], 3)
+            self.assertTrue(randomizer._bounds_ok(state.object_states))
+            self.assertTrue(randomizer._pairwise_ok(state.object_states))
+            self.assertTrue(randomizer._contacts_ok(env.model, env.data))
+            with (
+                patch.object(randomizer, "_bounds_ok", return_value=False) as bounds,
+                self.assertRaises(RandomizationSamplingError),
+            ):
+                env.reset(seed=11)
+            self.assertEqual(bounds.call_count, 2 * randomizer.max_tries)
+            self.assertEqual(randomizer._current_active_mug_count, 3)
+        finally:
+            env.close()
+
+    def test_unconstrained_scene_keeps_one_to_three_sampling_and_count_fallback(self):
+        randomizer = MugTreeRandomizer()
+        counts = {
+            randomizer._resolve_mug_count(
+                rng=np.random.default_rng(seed),
+                request=MugResetRequest(),
+                randomize_variants=True,
+            )
+            for seed in range(20)
+        }
+        self.assertEqual(counts, {1, 2, 3})
+        spec = replace(get_task_spec("hang_mug_on_mug_rack"), reset_constraints=())
+        env = make_env(spec, render_cameras=False, chunk_dim=1)
+        try:
+            randomizer = env._task_randomizer
+            sample = randomizer._try_randomize_pose_with_rng
+            attempted = []
+
+            def reject_three(**kwargs):
+                count = kwargs["metadata"]["mug_count"]
+                attempted.append(count)
+                return None if count == 3 else sample(**kwargs)
+
+            with (
+                patch.object(randomizer, "_resolve_mug_variants", return_value=["mug_0"] * 3),
+                patch.object(randomizer, "_try_randomize_pose_with_rng", side_effect=reject_three),
+            ):
+                _, info = env.reset(seed=11)
+            self.assertEqual(attempted, [3, 2])
+            self.assertEqual(info["randomization"].metadata["mug_count"], 2)
+            self.assertEqual(info["randomization"].metadata["requested_mug_count"], 3)
+            self.assertTrue(info["randomization"].metadata["mug_count_reduced"])
+            self.assertEqual(env.evaluate_task().metrics["num_active_mugs"][0], 2)
+        finally:
+            env.close()
+
+    def test_three_mug_json_replay_restores_count_poses_and_appearance(self):
+        env = make_env("hang_mug_on_mug_rack", render_cameras=False, chunk_dim=1)
+        try:
+            _, info = env.reset(seed=11)
+            state = RandomizationState.from_dict(json.loads(json.dumps(info["randomization"].to_dict())))
+            qpos = env.data.qpos.copy()
+            textures = env.model.tex_data.copy()
+            env.reset(seed=31)
+            env._task_randomizer.apply(env.model, env.data, state)
+            self.assertEqual(env._last_randomization.to_dict(), state.to_dict())
+            np.testing.assert_allclose(env.data.qpos, qpos, atol=2e-6)
+            np.testing.assert_array_equal(env.model.tex_data, textures)
+            self.assertEqual(env.evaluate_task().metrics["num_active_mugs"][0], 3)
+            self.assertEqual(env.evaluate_task().scalar_reward(), 0)
+
+            corruptions = [
+                lambda value: value.metadata.update(mug_count=2),
+                lambda value: value.metadata["mug_variants"].pop(),
+                lambda value: value.object_states.pop("mug_3_jnt"),
+            ]
+            for corrupt in corruptions:
+                bad = deepcopy(state)
+                corrupt(bad)
+                before_model = env.model
+                before_qpos = env.data.qpos.copy()
+                with self.assertRaises(ValueError):
+                    env._task_randomizer.apply(env.model, env.data, bad)
+                self.assertIs(env.model, before_model)
+                np.testing.assert_array_equal(env.data.qpos, before_qpos)
         finally:
             env.close()
 

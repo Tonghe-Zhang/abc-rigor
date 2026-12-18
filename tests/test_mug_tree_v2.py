@@ -37,24 +37,26 @@ def ring_body(index):
 
 
 class MugHangingV2Tests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self, mug_count=2):
         self.model = mujoco.MjModel.from_xml_string(
             '<mujoco><option timestep=".002"/>'
             '<default><geom friction=".6 .01 .001" solref=".005 1"/></default>'
             '<worldbody><geom type="plane" size="2 2 .1"/>'
             '<body name="mug_tree">'
             '<geom name="rack_base" type="box" pos="-.07 .1 .45" size=".02 .15 .10"/>'
-            '<geom name="peg_1" type="capsule" fromto="-.05 0 .5 .05 0 .5" size=".005"/>'
-            '<geom name="peg_2" type="capsule" fromto="-.05 .2 .5 .05 .2 .5" size=".005"/>'
-            "</body>"
+            + "".join(
+                f'<geom name="peg_{index + 1}" type="capsule" '
+                f'fromto="-.05 {0.2 * index} .5 .05 {0.2 * index} .5" size=".005"/>'
+                for index in range(mug_count)
+            )
+            + "</body>"
             '<body name="left_arm" mocap="true" pos="0 1 1">'
             '<body><joint type="slide" axis="1 0 0" stiffness="1000" damping="10"/>'
             '<geom name="left_contact" type="box" size=".006 .006 .006" mass=".1"/></body></body>'
             '<body name="right_arm" mocap="true" pos="0 -1 1">'
             '<body><joint type="slide" axis="1 0 0" stiffness="1000" damping="10"/>'
             '<geom name="right_contact" type="box" size=".006 .006 .006" mass=".1"/></body></body>'
-            + ring_body(1)
-            + ring_body(2)
+            + "".join(ring_body(index + 1) for index in range(mug_count))
             + "</worldbody><contact>"
             '<pair geom1="left_contact" geom2="rack_base"/>'
             '<pair geom1="right_contact" geom2="rack_base"/>'
@@ -69,7 +71,7 @@ class MugHangingV2Tests(unittest.TestCase):
                 vertices=np.array([[-0.05, 0.2 * index, 0.5], [0.05, 0.2 * index, 0.5]]),
                 edges=np.array([[0, 1]]),
             )
-            for index in range(2)
+            for index in range(mug_count)
         ]
         with (
             patch("abc_sim.task_eval.mug_tree_v2.measure_rack_pegs", return_value=pegs),
@@ -127,6 +129,19 @@ class MugHangingV2Tests(unittest.TestCase):
         self.assertEqual(result.scalar_reward(), 0.5)
         self.assertFalse(result.scalar_success())
         self.assertTrue(result.metrics["ever_success"][0])
+
+    def test_three_mugs_each_need_a_released_stable_hang_for_full_reward(self):
+        self.setUp(mug_count=3)
+        for count in (1, 2, 3):
+            result = self.hang(count, count)
+            self.assertEqual(result.metrics["num_active_mugs"][0], 3)
+            self.assertEqual(result.metrics["num_mugs_hanging"][0], count)
+            self.assertAlmostEqual(result.scalar_reward(), count / 3)
+            self.assertEqual(result.scalar_success(), count == 3)
+        self.move_mug(3, [0.3, 0.6, 0.029])
+        result = self.advance(1)
+        self.assertAlmostEqual(result.scalar_reward(), 2 / 3)
+        self.assertFalse(result.scalar_success())
 
     def test_resting_on_tree_without_threading_earns_zero(self):
         self.move_mug(1, [-0.07, 0.1, 0.579])

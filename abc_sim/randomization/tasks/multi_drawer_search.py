@@ -9,8 +9,14 @@ import mujoco
 import numpy as np
 
 from abc_sim.multi_drawer_episode import DrawerEpisode
+from abc_sim.physics import PhysicsProfile
 from abc_sim.task_eval.multi_drawer import DrawerProgressSource, resolve_drawer_goal
 
+from ..assets.drawer_properties import (
+    apply_properties,
+    bind_properties,
+    validate_model_properties,
+)
 from ..assets.inhand import _inhand_parse_model_xml
 from ..assets.paths import _MODELS_DIR
 from ..assets.xml_common import _find_xml_body_parent
@@ -41,25 +47,112 @@ _MULTI_DRAWER_SEARCH_OBJECT_SETS: dict[str, tuple[dict[str, Any], ...]] = {
         {"category": "can", "variant": "can_12", "label": "can", "scale_factor": 0.80},
     ),
     "kitchen_tools": (
-        {"category": "pizza_cutter", "variant": "PizzaCutter003", "label": "pizza cutter", "scale_factor": 0.62, "min_thickness_m": 0.024, "mass_kg": 0.07},
-        {"category": "peeler", "variant": "Peeler004", "label": "vegetable peeler", "scale_factor": 0.68, "min_thickness_m": 0.024, "mass_kg": 0.055},
+        {
+            "category": "pizza_cutter",
+            "variant": "PizzaCutter003",
+            "label": "pizza cutter",
+            "scale_factor": 0.62,
+            "min_thickness_m": 0.024,
+            "mass_kg": 0.07,
+        },
+        {
+            "category": "peeler",
+            "variant": "Peeler004",
+            "label": "vegetable peeler",
+            "scale_factor": 0.68,
+            "min_thickness_m": 0.024,
+            "mass_kg": 0.055,
+        },
         {"category": "whisk", "variant": "Whisk003", "label": "whisk", "scale_factor": 0.52, "mass_kg": 0.08},
-        {"category": "tongs", "variant": "Tongs007", "label": "tongs", "scale_factor": 0.52, "min_thickness_m": 0.024, "mass_kg": 0.09},
-        {"category": "wooden_spoon", "variant": "WoodenSpoon005", "label": "wooden spoon", "scale_factor": 0.58, "min_thickness_m": 0.024, "mass_kg": 0.06},
-        {"category": "dish_brush", "variant": "DishBrush004", "label": "dish brush", "scale_factor": 0.64, "mass_kg": 0.10},
-        {"category": "measuring_cup", "variant": "MeasuringCup003", "label": "measuring cup", "scale_factor": 0.95, "mass_kg": 0.07},
+        {
+            "category": "tongs",
+            "variant": "Tongs007",
+            "label": "tongs",
+            "scale_factor": 0.52,
+            "min_thickness_m": 0.024,
+            "mass_kg": 0.09,
+        },
+        {
+            "category": "wooden_spoon",
+            "variant": "WoodenSpoon005",
+            "label": "wooden spoon",
+            "scale_factor": 0.58,
+            "min_thickness_m": 0.024,
+            "mass_kg": 0.06,
+        },
+        {
+            "category": "dish_brush",
+            "variant": "DishBrush004",
+            "label": "dish brush",
+            "scale_factor": 0.64,
+            "mass_kg": 0.10,
+        },
+        {
+            "category": "measuring_cup",
+            "variant": "MeasuringCup003",
+            "label": "measuring cup",
+            "scale_factor": 0.95,
+            "mass_kg": 0.07,
+        },
         {"category": "reamer", "variant": "Reamer008", "label": "citrus reamer", "scale_factor": 0.55, "mass_kg": 0.12},
-        {"category": "rolling_pin", "variant": "rolling_pin_0", "label": "rolling pin", "scale_factor": 0.62, "mass_kg": 0.18},
+        {
+            "category": "rolling_pin",
+            "variant": "rolling_pin_0",
+            "label": "rolling pin",
+            "scale_factor": 0.62,
+            "mass_kg": 0.18,
+        },
     ),
     "office": (
-        {"category": "scissors", "variant": "scissors_gso", "label": "scissors", "scale_factor": 1.0, "min_thickness_m": 0.024, "mass_kg": 0.06},
-        {"category": "tape_roll", "variant": "tape_roll_gso", "label": "roll of tape", "scale_factor": 1.0, "min_thickness_m": 0.024, "mass_kg": 0.04},
+        {
+            "category": "scissors",
+            "variant": "scissors_gso",
+            "label": "scissors",
+            "scale_factor": 1.0,
+            "min_thickness_m": 0.024,
+            "mass_kg": 0.06,
+        },
+        {
+            "category": "tape_roll",
+            "variant": "tape_roll_gso",
+            "label": "roll of tape",
+            "scale_factor": 1.0,
+            "min_thickness_m": 0.024,
+            "mass_kg": 0.04,
+        },
         {"category": "stapler", "variant": "red_stapler", "label": "stapler", "scale_factor": 1.0, "mass_kg": 0.12},
-        {"category": "eraser", "variant": "worn_eraser", "label": "eraser", "scale_factor": 1.50, "min_thickness_m": 0.024, "mass_kg": 0.025},
-        {"category": "calculator", "variant": "desk_calculator", "label": "calculator", "scale_factor": 1.0, "min_thickness_m": 0.024, "mass_kg": 0.10},
-        {"category": "notebook", "variant": "spiral_notebook", "label": "notebook", "scale_factor": 1.0, "min_thickness_m": 0.024, "mass_kg": 0.12},
+        {
+            "category": "eraser",
+            "variant": "worn_eraser",
+            "label": "eraser",
+            "scale_factor": 1.50,
+            "min_thickness_m": 0.024,
+            "mass_kg": 0.025,
+        },
+        {
+            "category": "calculator",
+            "variant": "desk_calculator",
+            "label": "calculator",
+            "scale_factor": 1.0,
+            "min_thickness_m": 0.024,
+            "mass_kg": 0.10,
+        },
+        {
+            "category": "notebook",
+            "variant": "spiral_notebook",
+            "label": "notebook",
+            "scale_factor": 1.0,
+            "min_thickness_m": 0.024,
+            "mass_kg": 0.12,
+        },
         {"category": "marker", "variant": "office_marker", "label": "marker", "scale_factor": 1.15, "mass_kg": 0.03},
-        {"category": "pencil_sharpener", "variant": "table_sharpener", "label": "pencil sharpener", "scale_factor": 1.20, "mass_kg": 0.03},
+        {
+            "category": "pencil_sharpener",
+            "variant": "table_sharpener",
+            "label": "pencil sharpener",
+            "scale_factor": 1.20,
+            "mass_kg": 0.03,
+        },
     ),
 }
 _MULTI_DRAWER_SEARCH_OBJECT_SET_NAMES = tuple(_MULTI_DRAWER_SEARCH_OBJECT_SETS)
@@ -71,12 +164,8 @@ _MULTI_DRAWER_SEARCH_OBJECT_POOL: tuple[dict[str, Any], ...] = tuple(
     for object_set, object_specs in _MULTI_DRAWER_SEARCH_OBJECT_SETS.items()
     for spec in object_specs
 )
-_MULTI_DRAWER_SEARCH_OBJECT_CATEGORIES = tuple(
-    str(spec["category"]) for spec in _MULTI_DRAWER_SEARCH_OBJECT_POOL
-)
-_MULTI_DRAWER_SEARCH_OBJECT_LABELS = tuple(
-    str(spec["label"]) for spec in _MULTI_DRAWER_SEARCH_OBJECT_POOL
-)
+_MULTI_DRAWER_SEARCH_OBJECT_CATEGORIES = tuple(str(spec["category"]) for spec in _MULTI_DRAWER_SEARCH_OBJECT_POOL)
+_MULTI_DRAWER_SEARCH_OBJECT_LABELS = tuple(str(spec["label"]) for spec in _MULTI_DRAWER_SEARCH_OBJECT_POOL)
 _MULTI_DRAWER_SEARCH_OBJECT_COUNT = len(_MULTI_DRAWER_SEARCH_OBJECT_POOL)
 _MULTI_DRAWER_SEARCH_OBJECT_COUNT_RANGE_BY_STACK_COUNT: dict[int, tuple[int, int]] = {
     1: (2, 5),
@@ -113,19 +202,14 @@ _MULTI_DRAWER_SEARCH_STACK_YAW_JITTER_RAD = 0.12
 _MULTI_DRAWER_SEARCH_BACK_WALL_X_M = 0.9
 _MULTI_DRAWER_SEARCH_BACK_WALL_CLEARANCE_M = 0.005
 _MULTI_DRAWER_SEARCH_STACK_VISUAL_FOOTPRINT_CORNERS = np.array(
-    [
-        [x, y, 0.0]
-        for x in (-0.12301374, 0.12302820)
-        for y in (-0.14158711, 0.14738981)
-    ],
+    [[x, y, 0.0] for x in (-0.12301374, 0.12302820) for y in (-0.14158711, 0.14738981)],
     dtype=np.float64,
 )
 _MULTI_DRAWER_SEARCH_PARK_Z = -0.95
 _MULTI_DRAWER_SEARCH_GOAL_BIN_JOINT = "drawer_search_goal_bin_joint"
 _MULTI_DRAWER_SEARCH_TARGET_JOINT = "drawer_search_target_joint"
 _MULTI_DRAWER_SEARCH_DISTRACTOR_JOINTS = tuple(
-    f"drawer_search_distractor_{index:02d}_joint"
-    for index in range(1, _MULTI_DRAWER_SEARCH_OBJECT_COUNT)
+    f"drawer_search_distractor_{index:02d}_joint" for index in range(1, _MULTI_DRAWER_SEARCH_OBJECT_COUNT)
 )
 _MULTI_DRAWER_SEARCH_OBJECT_JOINTS = (
     _MULTI_DRAWER_SEARCH_TARGET_JOINT,
@@ -135,17 +219,13 @@ _MULTI_DRAWER_SEARCH_OBJECT_BODIES = (
     "drawer_search_target",
     *(f"drawer_search_distractor_{index:02d}" for index in range(1, _MULTI_DRAWER_SEARCH_OBJECT_COUNT)),
 )
-_MULTI_DRAWER_SEARCH_JOINT_BY_BODY = dict(
-    zip(_MULTI_DRAWER_SEARCH_OBJECT_BODIES, _MULTI_DRAWER_SEARCH_OBJECT_JOINTS)
-)
+_MULTI_DRAWER_SEARCH_JOINT_BY_BODY = dict(zip(_MULTI_DRAWER_SEARCH_OBJECT_BODIES, _MULTI_DRAWER_SEARCH_OBJECT_JOINTS))
 _MULTI_DRAWER_SEARCH_OBJECT_SPEC_BY_BODY = dict(
     zip(_MULTI_DRAWER_SEARCH_OBJECT_BODIES, _MULTI_DRAWER_SEARCH_OBJECT_POOL)
 )
 _MULTI_DRAWER_SEARCH_OBJECT_BODIES_BY_SET = {
     object_set: tuple(
-        body
-        for body, spec in _MULTI_DRAWER_SEARCH_OBJECT_SPEC_BY_BODY.items()
-        if spec["object_set"] == object_set
+        body for body, spec in _MULTI_DRAWER_SEARCH_OBJECT_SPEC_BY_BODY.items() if spec["object_set"] == object_set
     )
     for object_set in _MULTI_DRAWER_SEARCH_OBJECT_SET_NAMES
 }
@@ -230,9 +310,7 @@ def _multi_drawer_search_drawer_rotation() -> np.ndarray:
 
 
 _MULTI_DRAWER_SEARCH_ROT = _multi_drawer_search_drawer_rotation()
-_MULTI_DRAWER_SEARCH_OBJECT_ASSET_ROOT = (
-    _MODELS_DIR / "assets" / "task_multi_drawer_search" / "objects"
-)
+_MULTI_DRAWER_SEARCH_OBJECT_ASSET_ROOT = _MODELS_DIR / "assets" / "task_multi_drawer_search" / "objects"
 
 
 def _multi_drawer_search_world_pos(
@@ -259,8 +337,7 @@ def _multi_drawer_search_world_pos(
         [
             local_x,
             local_y,
-            _MULTI_DRAWER_SEARCH_DRAWER_Z[level]
-            + _MULTI_DRAWER_SEARCH_OBJECT_LOCAL_Z_BY_LEVEL[level],
+            _MULTI_DRAWER_SEARCH_DRAWER_Z[level] + _MULTI_DRAWER_SEARCH_OBJECT_LOCAL_Z_BY_LEVEL[level],
         ],
         dtype=np.float64,
     )
@@ -388,15 +465,9 @@ def _multi_drawer_search_append_object_assets(
     parsed = _inhand_parse_model_xml(variant_dir)
     scale_factor = float(spec.get("scale_factor", 1.0))
     prefix = body_name
-    used_mesh_names = {
-        visual_geom["mesh"]
-        for visual_geom in parsed["vis_geoms"]
-        if visual_geom["mesh"]
-    }
+    used_mesh_names = {visual_geom["mesh"] for visual_geom in parsed["vis_geoms"] if visual_geom["mesh"]}
     used_mesh_names.update(
-        collision_geom["mesh"]
-        for collision_geom in parsed["col_geoms"]
-        if collision_geom.get("mesh")
+        collision_geom["mesh"] for collision_geom in parsed["col_geoms"] if collision_geom.get("mesh")
     )
 
     mesh_names: dict[str, str] = {}
@@ -405,7 +476,7 @@ def _multi_drawer_search_append_object_assets(
     for mesh in parsed["meshes"]:
         if mesh["name"] not in used_mesh_names:
             continue
-        name = f'{prefix}_{mesh["name"]}'
+        name = f"{prefix}_{mesh['name']}"
         mesh_names[str(mesh["name"])] = name
         extra = {**mesh["extra"]}
         extra["scale"] = _scaled_mesh_attr(extra.get("scale"), scale_factor)
@@ -416,7 +487,7 @@ def _multi_drawer_search_append_object_assets(
         }
         asset_elem.append(_ET.Element("mesh", attrs))
     for texture in parsed["textures"]:
-        name = f'{prefix}_{texture["name"]}'
+        name = f"{prefix}_{texture['name']}"
         texture_names[str(texture["name"])] = name
         asset_elem.append(
             _ET.Element(
@@ -429,11 +500,11 @@ def _multi_drawer_search_append_object_assets(
             )
         )
     for material in parsed["materials"]:
-        name = f'{prefix}_{material["name"]}'
+        name = f"{prefix}_{material['name']}"
         material_names[str(material["name"])] = name
         attrs = {"name": name}
         if material["texture"]:
-            attrs["texture"] = texture_names.get(str(material["texture"]), f'{prefix}_{material["texture"]}')
+            attrs["texture"] = texture_names.get(str(material["texture"]), f"{prefix}_{material['texture']}")
         if material["rgba"]:
             attrs["rgba"] = str(material["rgba"])
         if material["shininess"]:
@@ -477,13 +548,17 @@ def _multi_drawer_search_build_object_body(
         inertial_pos = np.asarray(parsed["bbox_pos"], dtype=np.float64) * scale_factor
         half_extents = np.asarray(parsed["bbox_size"], dtype=np.float64) * scale_factor
         mass = float(mass_kg)
-        diagonal_inertia = mass / 3.0 * np.array(
-            [
-                half_extents[1] ** 2 + half_extents[2] ** 2,
-                half_extents[0] ** 2 + half_extents[2] ** 2,
-                half_extents[0] ** 2 + half_extents[1] ** 2,
-            ],
-            dtype=np.float64,
+        diagonal_inertia = (
+            mass
+            / 3.0
+            * np.array(
+                [
+                    half_extents[1] ** 2 + half_extents[2] ** 2,
+                    half_extents[0] ** 2 + half_extents[2] ** 2,
+                    half_extents[0] ** 2 + half_extents[1] ** 2,
+                ],
+                dtype=np.float64,
+            )
         )
         body.append(
             _ET.Element(
@@ -529,7 +604,7 @@ def _multi_drawer_search_build_object_body(
             elif key in {"pos", "size", "fromto"}:
                 attrs[key] = _grab_clutter_scaled_float_attr(str(value), scale_factor)
             elif key == "mass":
-                attrs[key] = f"{float(value) * scale_factor ** 3:.9g}"
+                attrs[key] = f"{float(value) * scale_factor**3:.9g}"
             else:
                 attrs[key] = str(value)
         attrs.setdefault("type", "mesh")
@@ -586,11 +661,17 @@ def _multi_drawer_search_full_scene_selections() -> list[dict[str, Any]]:
 def _multi_drawer_search_sample_stack_poses(
     active_stack_ids: list[int],
     rng: np.random.Generator,
+    *,
+    centered_pair: bool = False,
 ) -> dict[int, dict[str, list[float]]]:
     slot_indices = list(range(len(_MULTI_DRAWER_SEARCH_STACK_SLOT_CENTERS)))
     rng.shuffle(slot_indices)
+    if centered_pair:
+        if len(active_stack_ids) != 2:
+            raise ValueError("A centered pair requires exactly two cabinets.")
+        half_spacing = float(rng.uniform(0.205, 0.215))
     stack_poses: dict[int, dict[str, list[float]]] = {}
-    for stack_id, slot_index in zip(active_stack_ids, slot_indices):
+    for index, (stack_id, slot_index) in enumerate(zip(active_stack_ids, slot_indices)):
         _slot_x, slot_y = _MULTI_DRAWER_SEARCH_STACK_SLOT_CENTERS[slot_index]
         yaw_delta = float(
             rng.uniform(
@@ -603,17 +684,20 @@ def _multi_drawer_search_sample_stack_poses(
             np.asarray(_MULTI_DRAWER_SEARCH_STACK_POSES[int(stack_id)]["quat"], dtype=np.float64),
         )
         quat = quat / np.linalg.norm(quat)
+        if centered_pair:
+            slot_y = (-1 if index == 0 else 1) * half_spacing
+            inward_angle = np.deg2rad(float(rng.uniform(8.0, 12.0)))
+            quat = _quat_from_yaw(-np.pi / 2 + np.sign(slot_y) * inward_angle)
         stack_rotation = _multi_drawer_search_rotation_from_quat(quat)
         back_edge_offset_x = max(
-            float((stack_rotation @ corner)[0])
-            for corner in _MULTI_DRAWER_SEARCH_STACK_VISUAL_FOOTPRINT_CORNERS
+            float((stack_rotation @ corner)[0]) for corner in _MULTI_DRAWER_SEARCH_STACK_VISUAL_FOOTPRINT_CORNERS
         )
         pos = np.array(
             [
-                _MULTI_DRAWER_SEARCH_BACK_WALL_X_M
-                - _MULTI_DRAWER_SEARCH_BACK_WALL_CLEARANCE_M
-                - back_edge_offset_x,
+                _MULTI_DRAWER_SEARCH_BACK_WALL_X_M - _MULTI_DRAWER_SEARCH_BACK_WALL_CLEARANCE_M - back_edge_offset_x,
                 slot_y
+                if centered_pair
+                else slot_y
                 + float(
                     rng.uniform(
                         -_MULTI_DRAWER_SEARCH_STACK_Y_JITTER_M,
@@ -650,7 +734,11 @@ def _multi_drawer_search_apply_stack_poses(
         pose = stack_poses.get(int(stack_id))
         if pose is None:
             pose = {
-                "pos": [_MULTI_DRAWER_SEARCH_STACK_SLOT_CENTERS[int(stack_id) - 1][0], _MULTI_DRAWER_SEARCH_STACK_SLOT_CENTERS[int(stack_id) - 1][1], _MULTI_DRAWER_SEARCH_PARK_Z],
+                "pos": [
+                    _MULTI_DRAWER_SEARCH_STACK_SLOT_CENTERS[int(stack_id) - 1][0],
+                    _MULTI_DRAWER_SEARCH_STACK_SLOT_CENTERS[int(stack_id) - 1][1],
+                    _MULTI_DRAWER_SEARCH_PARK_Z,
+                ],
                 "quat": _MULTI_DRAWER_SEARCH_STACK_POSES[int(stack_id)]["quat"],
             }
         model.body_pos[body_id] = np.asarray(pose["pos"], dtype=np.float64)
@@ -737,17 +825,17 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
         if self._env_ref is None:
             return
         model = self._env_ref.model
-        template_id = mujoco.mj_name2id(
-            model, mujoco.mjtObj.mjOBJ_BODY, _MULTI_DRAWER_SEARCH_TEMPLATE_DRAWER_BODY
-        )
+        template_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, _MULTI_DRAWER_SEARCH_TEMPLATE_DRAWER_BODY)
         if template_id < 0:
             self._validate_full_scene(model)
             return
         if any(
             mujoco.mj_name2id(
-                model, mujoco.mjtObj.mjOBJ_BODY,
+                model,
+                mujoco.mjtObj.mjOBJ_BODY,
                 _multi_drawer_search_stack_body_name(stack_id),
-            ) >= 0
+            )
+            >= 0
             for stack_id in _MULTI_DRAWER_SEARCH_STACK_IDS
         ):
             raise ValueError("Drawer scene mixes template and assembled stacks.")
@@ -766,10 +854,7 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
             active_stack_ids=list(_MULTI_DRAWER_SEARCH_STACK_IDS),
             base_dir=base_dir,
         )
-        if (
-            self._scene_xml_transform_options is not None
-            and not self._base_scene_xml_transformed
-        ):
+        if self._scene_xml_transform_options is not None and not self._base_scene_xml_transformed:
             xml = _count_box_apply_scene_transforms(
                 xml,
                 self._scene_xml_transform_options,
@@ -796,7 +881,8 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
             joint = f"{prefix}joint_{level}_drawer_low"
             joint_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, joint)
             if (
-                body_id < 0 or joint_id < 0
+                body_id < 0
+                or joint_id < 0
                 or model.body_parentid[body_id] != stack_body
                 or model.jnt_bodyid[joint_id] != body_id
                 or model.jnt_type[joint_id] != mujoco.mjtJoint.mjJNT_SLIDE
@@ -808,9 +894,7 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
 
     def _validate_full_scene(self, model: Any) -> None:
         """Require the complete assembled drawer inventory and joint ownership."""
-        if mujoco.mj_name2id(
-            model, mujoco.mjtObj.mjOBJ_BODY, _MULTI_DRAWER_SEARCH_TEMPLATE_DRAWER_BODY
-        ) >= 0:
+        if mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, _MULTI_DRAWER_SEARCH_TEMPLATE_DRAWER_BODY) >= 0:
             raise ValueError("An assembled drawer scene must not retain the template stack.")
         for stack_id in _MULTI_DRAWER_SEARCH_STACK_IDS:
             stack = _multi_drawer_search_stack_body_name(stack_id)
@@ -819,12 +903,14 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
             body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, body)
             joint_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, joint)
             if (
-                body_id < 0 or joint_id < 0
+                body_id < 0
+                or joint_id < 0
                 or model.jnt_type[joint_id] != mujoco.mjtJoint.mjJNT_FREE
                 or model.jnt_bodyid[joint_id] != body_id
             ):
                 raise ValueError(f"Drawer object {body!r} requires its own free joint.")
         self._validate_goal(model)
+        bind_properties(model, _MULTI_DRAWER_SEARCH_DRAWER_JOINTS)
 
     def _validate_goal(self, model: Any) -> None:
         """Require the goal bin's free joint and attached region in either layout."""
@@ -833,19 +919,23 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
             goal_bin_joint_name=_MULTI_DRAWER_SEARCH_GOAL_BIN_JOINT,
             goal_site_name="drawer_search_goal_region",
         )
-        goal_body = mujoco.mj_name2id(
-            model, mujoco.mjtObj.mjOBJ_BODY, "drawer_search_goal_bin"
-        )
+        goal_body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "drawer_search_goal_bin")
         if goal_body < 0 or model.jnt_bodyid[goal_joint] != goal_body:
             raise ValueError("The drawer goal bin requires its own free joint.")
         if self._env_ref is not None:
             self._env_ref._step_evaluator.validate_model(model)
 
     def _sample_selections(
-        self, rng: np.random.Generator, *, target_count: int | None = None
+        self,
+        rng: np.random.Generator,
+        *,
+        target_count: int | None = None,
+        stack_count: int | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        centered_pair = stack_count == 2
         count_min, count_max = _MULTI_DRAWER_SEARCH_STACK_COUNT_RANGE
-        stack_count = int(rng.integers(count_min, count_max + 1))
+        if stack_count is None:
+            stack_count = int(rng.integers(count_min, count_max + 1))
         sampled_stack_ids = {
             int(stack_id)
             for stack_id in rng.choice(
@@ -854,16 +944,13 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
                 replace=False,
             )
         }
-        active_stack_ids = [
-            stack_id for stack_id in _MULTI_DRAWER_SEARCH_STACK_IDS
-            if stack_id in sampled_stack_ids
-        ]
+        active_stack_ids = [stack_id for stack_id in _MULTI_DRAWER_SEARCH_STACK_IDS if stack_id in sampled_stack_ids]
         active_drawers = [
             _multi_drawer_search_drawer_name(stack_id, level)
             for stack_id in active_stack_ids
             for level in _MULTI_DRAWER_SEARCH_DRAWER_LEVELS
         ]
-        stack_poses = _multi_drawer_search_sample_stack_poses(active_stack_ids, rng)
+        stack_poses = _multi_drawer_search_sample_stack_poses(active_stack_ids, rng, centered_pair=centered_pair)
         drawer_slots = [
             (stack_id, level, _multi_drawer_search_drawer_name(stack_id, level), slot)
             for stack_id in active_stack_ids
@@ -963,9 +1050,7 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
         selections[0]["stack_poses"] = stack_poses
         selections[0]["drawer_contents"] = drawer_contents
         selections[0]["drawer_objects"] = drawer_objects
-        selections[0]["empty_drawers"] = tuple(
-            drawer for drawer, contents in drawer_contents.items() if not contents
-        )
+        selections[0]["empty_drawers"] = tuple(drawer for drawer, contents in drawer_contents.items() if not contents)
         selections[0]["multi_item_drawers"] = tuple(
             drawer for drawer, contents in drawer_contents.items() if len(contents) > 1
         )
@@ -1000,7 +1085,7 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
             data = self._env_ref.data
         rng = np.random.default_rng(seed)
         selections, target = self._sample_selections(
-            rng, target_count=reset_request.target_count
+            rng, target_count=reset_request.target_count, stack_count=reset_request.stack_count
         )
         goal_bin_side = "left" if int(rng.integers(0, 2)) == 0 else "right"
         goal_bin_pose = {
@@ -1018,7 +1103,7 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
         stack_poses = dict(target["stack_poses"])
 
         target_sequence = [dict(item) for item in target["target_sequence"]]
-        prompt = f'find the {target["label"]}'
+        prompt = f"find the {target['label']}"
         object_states = {
             _MULTI_DRAWER_SEARCH_GOAL_BIN_JOINT: {
                 "pos": list(goal_bin_pose["pos"]),
@@ -1061,7 +1146,7 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
             "prompt_mode": "sequence",
             "object_set": target["object_set"],
             "prompt_sequence": [
-                *(f'find the {item["label"]}' for item in target_sequence),
+                *(f"find the {item['label']}" for item in target_sequence),
                 "finished",
             ],
             "target_count": len(target_sequence),
@@ -1083,17 +1168,12 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
             "goal_site": "drawer_search_goal_region",
             "goal_bin_side": goal_bin_side,
             "goal_bin_pose": goal_bin_pose,
-            "drawer_joints": [
-                _MULTI_DRAWER_SEARCH_DRAWER_JOINT_BY_DRAWER[drawer]
-                for drawer in active_drawers
-            ],
+            "drawer_joints": [_MULTI_DRAWER_SEARCH_DRAWER_JOINT_BY_DRAWER[drawer] for drawer in active_drawers],
             "all_drawer_joints": list(_MULTI_DRAWER_SEARCH_DRAWER_JOINTS),
             "stack_count": len(active_stack_ids),
             "active_stack_ids": active_stack_ids,
             "inactive_stack_ids": [
-                stack_id
-                for stack_id in _MULTI_DRAWER_SEARCH_STACK_IDS
-                if stack_id not in active_stack_ids
+                stack_id for stack_id in _MULTI_DRAWER_SEARCH_STACK_IDS if stack_id not in active_stack_ids
             ],
             "stack_poses": stack_poses,
             "drawer_count": len(active_drawers),
@@ -1114,12 +1194,13 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
             ],
             "active_object_count": len(objects),
             "inactive_object_bodies": [
-                body_name
-                for body_name in _MULTI_DRAWER_SEARCH_OBJECT_BODIES
-                if body_name not in active_body_names
+                body_name for body_name in _MULTI_DRAWER_SEARCH_OBJECT_BODIES if body_name not in active_body_names
             ],
             "objects": objects,
         }
+        if reset_request.drawer_properties is not None:
+            property_seed = int(rng.integers(0, 2**32)) if seed is None else int(seed)
+            metadata["drawer_properties"] = reset_request.drawer_properties.sample(property_seed)
         state = RandomizationState(
             seed=seed or 0,
             object_states=object_states,
@@ -1132,19 +1213,18 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
     ) -> tuple[dict[int, dict[str, list[float]]], set[str]]:
         """Validate the complete recorded layout without changing simulator state."""
         self._validate_full_scene(model)
+        validate_model_properties(model, state.metadata.get("drawer_properties"))
         if state.scale_states:
             raise ValueError("Drawer scene replay does not support object scale overrides.")
         episode = DrawerEpisode.from_metadata(state.metadata)
         raw_poses = state.metadata["stack_poses"]
-        if any(
-            type(key) not in (int, str) or str(int(key)) != str(key)
-            for key in raw_poses
-        ):
+        if any(type(key) not in (int, str) or str(int(key)) != str(key) for key in raw_poses):
             raise ValueError("Stack identifiers must be integers or their serialized names.")
         poses = {int(key): value for key, value in raw_poses.items()}
         stack_ids = state.metadata["active_stack_ids"]
         if (
-            any(type(key) is not int for key in stack_ids)
+            state.metadata["stack_count"] != len(stack_ids)
+            or any(type(key) is not int for key in stack_ids)
             or len(set(stack_ids)) != len(stack_ids)
             or len(poses) != len(raw_poses)
             or set(poses) != set(stack_ids)
@@ -1154,7 +1234,8 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
             raise ValueError("Recorded stack poses must identify the active stacks once.")
         expected_drawers = tuple(
             _multi_drawer_search_drawer_name(stack_id, level)
-            for stack_id in stack_ids for level in _MULTI_DRAWER_SEARCH_DRAWER_LEVELS
+            for stack_id in stack_ids
+            for level in _MULTI_DRAWER_SEARCH_DRAWER_LEVELS
         )
         if episode.drawers != expected_drawers or episode.drawer_joints != tuple(
             _MULTI_DRAWER_SEARCH_DRAWER_JOINT_BY_DRAWER[name] for name in expected_drawers
@@ -1173,8 +1254,7 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
                 raise ValueError("An active object's joint or source drawer is inconsistent.")
         for target in episode.targets:
             if target.body not in active or any(
-                by_body[target.body][key] != getattr(target, key)
-                for key in ("joint", "drawer", "label")
+                by_body[target.body][key] != getattr(target, key) for key in ("joint", "drawer", "label")
             ):
                 raise ValueError("Targets must match the recorded active object selection.")
         expected_joints = {*_MULTI_DRAWER_SEARCH_OBJECT_JOINTS, _MULTI_DRAWER_SEARCH_GOAL_BIN_JOINT}
@@ -1183,8 +1263,10 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
         for pose in (*poses.values(), *state.object_states.values()):
             pos, quat = np.asarray(pose["pos"]), np.asarray(pose["quat"])
             if (
-                pos.shape != (3,) or quat.shape != (4,)
-                or not np.isfinite(pos).all() or not np.isfinite(quat).all()
+                pos.shape != (3,)
+                or quat.shape != (4,)
+                or not np.isfinite(pos).all()
+                or not np.isfinite(quat).all()
                 or np.linalg.norm(quat) == 0
             ):
                 raise ValueError("Recorded drawer poses must be finite positions and quaternions.")
@@ -1193,10 +1275,14 @@ class MultiDrawerSearchRandomizer(SceneRandomizer):
     def _validate_scene(self, model: Any, state: RandomizationState) -> None:
         self._scene_parameters(model, state)
 
-    def _restore_scene(
-        self, model: Any, data: Any, state: RandomizationState
-    ) -> RandomizationState:
+    def _restore_scene(self, model: Any, data: Any, state: RandomizationState) -> RandomizationState:
         poses, active = self._scene_parameters(model, state)
+        if self._env_ref is not None:
+            profile = self._env_ref.physics_profile
+        else:
+            recorded_profile = state.metadata.get("physics_profile")
+            profile = None if recorded_profile is None else PhysicsProfile.from_dict(recorded_profile)
+        apply_properties(model, state.metadata.get("drawer_properties"), profile)
         _multi_drawer_search_apply_stack_poses(model, poses)
         for body in _MULTI_DRAWER_SEARCH_OBJECT_BODIES:
             _multi_drawer_search_set_object_collision_enabled(model, body, body in active)

@@ -33,7 +33,7 @@ from abc_sim.task_registry import (
     resolve_task,
 )
 from abc_sim.task_runtime import make_task_runtime
-from abc_sim.task_runtime.base import TaskProgressRuntime, TaskRuntime
+from abc_sim.task_runtime.base import TaskProgressRuntime, TaskRuntime, TaskTextureRuntime
 from abc_sim.task_specs import SimTaskSpec, maybe_get_task_spec
 
 if TYPE_CHECKING:
@@ -133,17 +133,15 @@ class MuJoCoYAMEnv(gym.Env):
         if not 0 < wrist_fov < 180:
             raise ValueError("wrist_fov must be between 0 and 180 degrees.")
         self._wrist_fov = wrist_fov
-        self._wrist_camera_positions: weakref.WeakKeyDictionary[
-            mujoco.MjModel, np.ndarray
-        ] = weakref.WeakKeyDictionary()
+        self._wrist_camera_positions: weakref.WeakKeyDictionary[mujoco.MjModel, np.ndarray] = (
+            weakref.WeakKeyDictionary()
+        )
         self._physics_dt = physics_dt
         self.physics_profile = resolve_physics_profile(physics_profile)
         self._control_decimation = control_decimation
         self._scene_xml = Path(scene_xml) if scene_xml else _DEFAULT_SCENE_XML
         if max_episode_steps is not None and max_episode_steps < 1:
-            raise ValueError(
-                f"max_episode_steps must be >= 1 or None, got {max_episode_steps}"
-            )
+            raise ValueError(f"max_episode_steps must be >= 1 or None, got {max_episode_steps}")
         self.max_episode_steps = max_episode_steps
         self.terminate_on_success = bool(terminate_on_success)
         # A failed task (``ever_failed``) can no longer raise its reward. Ending the episode there suits
@@ -201,9 +199,7 @@ class MuJoCoYAMEnv(gym.Env):
                     shape=(self.single_timestep_action_dim,),
                     dtype=np.float32,
                 ),
-                "masks": spaces.Dict(
-                    {name: spaces.Discrete(2) for name in self.camera_names}
-                ),
+                "masks": spaces.Dict({name: spaces.Discrete(2) for name in self.camera_names}),
                 "prompt": spaces.Text(
                     max_length=4096,
                     min_length=0,
@@ -243,9 +239,7 @@ class MuJoCoYAMEnv(gym.Env):
         if self._scene_xml_string is not None:
             model = self._compile_scene_xml(self._scene_xml_string)
         elif self._background is not None:
-            model = self._compile_scene_xml(
-                self._scene_xml.read_text(), base_dir=self._scene_xml.parent
-            )
+            model = self._compile_scene_xml(self._scene_xml.read_text(), base_dir=self._scene_xml.parent)
         else:
             model = mujoco.MjModel.from_xml_path(str(self._scene_xml))
         self._bind_model(model)
@@ -256,9 +250,7 @@ class MuJoCoYAMEnv(gym.Env):
             return xml_string
         return self._background.xml(xml_string)
 
-    def _compile_scene_xml(
-        self, xml_string: str, *, base_dir: str | Path | None = None
-    ) -> mujoco.MjModel:
+    def _compile_scene_xml(self, xml_string: str, *, base_dir: str | Path | None = None) -> mujoco.MjModel:
         """Compile a candidate with asset paths relative to the bundled models."""
         if self._background is not None:
             xml_string = self._background.xml(xml_string)
@@ -380,36 +372,28 @@ class MuJoCoYAMEnv(gym.Env):
         self._bind_model(replacement)
         self._bind_task_evaluator(self._task_spec, self._task_runtime)
 
-    def _bind_task_evaluator(
-        self, task_spec: SimTaskSpec | None, runtime: TaskRuntime | None
-    ) -> None:
+    def _bind_task_evaluator(self, task_spec: SimTaskSpec | None, runtime: TaskRuntime | None) -> None:
         """Bind optional scoring and the runtime's shared progress requirements."""
         evaluator = make_task_evaluator(self.model, task_spec, getattr(self, "_evaluator_options", None))
         progress_runtime = isinstance(runtime, TaskProgressRuntime)
         source = evaluator
         if progress_runtime:
-            source = runtime.make_progress_source(
-                self.model, task_spec, evaluator
-            )
+            source = runtime.make_progress_source(self.model, task_spec, evaluator)
             if not isinstance(source, EpisodeTaskEvaluator):
                 raise ValueError("Runtime progress requires an episode-aware source.")
             if evaluator is not None and source is not evaluator:
                 raise ValueError("Runtime progress and task scoring must share one source.")
         self._task_runtime = runtime
+        self._action_observation_token = None
+        self._action_observation_prompt = ""
         self._task_evaluator = evaluator
         self._step_evaluator = source
         self._uses_runtime_progress = progress_runtime
-        self._physics_evaluator = (
-            evaluator
-            if isinstance(evaluator, PhysicsObservedTaskEvaluator)
-            else None
-        )
+        self._physics_evaluator = evaluator if isinstance(evaluator, PhysicsObservedTaskEvaluator) else None
         self._physics_observer = None
-        self._step_updates = progress_runtime or bool(
-            getattr(source, "requires_step_updates", False)
-        )
-        self._step_requires_position_refresh = self._step_updates and hasattr(
-            source, "evaluate_model_data"
+        self._step_updates = progress_runtime or bool(getattr(source, "requires_step_updates", False))
+        self._step_requires_position_refresh = self._step_updates and (
+            hasattr(source, "evaluate_model_data") and getattr(source, "requires_position_refresh", True)
         )
         self._step_update_interval = (
             self._control_decimation
@@ -433,6 +417,22 @@ class MuJoCoYAMEnv(gym.Env):
         # Other backends copy textures when they are created: rebuild the camera backend.
         self._close_camera_backend()
         self._create_camera_provider()
+
+    def _refresh_task_textures(self) -> None:
+        """Make task-owned reset pixels visible before producing observations."""
+        if not isinstance(self._task_runtime, TaskTextureRuntime):
+            return
+        texture_ids = self._task_runtime.changed_texture_ids()
+        if not self._render_cameras_flag:
+            return
+        if self._camera_provider is None:
+            self.renderer._gl_context.make_current()
+            for texture_id in texture_ids:
+                mujoco.mjr_uploadTexture(self.model, self.renderer._mjr_context, texture_id)
+        elif self._camera_backend == "mjwarp":
+            self._camera_provider.update_textures(self.model, texture_ids)
+        else:
+            raise NotImplementedError(f"Task texture updates are not implemented for {self._camera_backend!r}.")
 
     def set_background(self, background_id: int | None = None) -> dict[str, Any] | None:
         """Draw a background from the background stream (or pin ``background_id``) and show it."""
@@ -478,34 +478,22 @@ class MuJoCoYAMEnv(gym.Env):
         for robot_name in self.robot_names:
             for j in range(1, 7):
                 joint_name = f"{robot_name}_joint{j}"
-                jnt_id = mujoco.mj_name2id(
-                    self.model, mujoco.mjtObj.mjOBJ_JOINT, joint_name
-                )
+                jnt_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, joint_name)
                 self._qpos_indices.append(self.model.jnt_qposadr[jnt_id])
-                robot_roots.add(
-                    int(self.model.body_rootid[self.model.jnt_bodyid[jnt_id]])
-                )
+                robot_roots.add(int(self.model.body_rootid[self.model.jnt_bodyid[jnt_id]]))
 
                 act_name = f"{robot_name}_joint{j}"
-                act_id = mujoco.mj_name2id(
-                    self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, act_name
-                )
+                act_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, act_name)
                 self._ctrl_indices.append(act_id)
                 idx += 1
 
             finger_name = f"{robot_name}_left_finger"
-            finger_jnt_id = mujoco.mj_name2id(
-                self.model, mujoco.mjtObj.mjOBJ_JOINT, finger_name
-            )
+            finger_jnt_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, finger_name)
             self._qpos_indices.append(self.model.jnt_qposadr[finger_jnt_id])
-            robot_roots.add(
-                int(self.model.body_rootid[self.model.jnt_bodyid[finger_jnt_id]])
-            )
+            robot_roots.add(int(self.model.body_rootid[self.model.jnt_bodyid[finger_jnt_id]]))
 
             grip_act_name = f"{robot_name}_gripper"
-            grip_act_id = mujoco.mj_name2id(
-                self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, grip_act_name
-            )
+            grip_act_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, grip_act_name)
             self._ctrl_indices.append(grip_act_id)
             self._gripper_indices.append(idx)
             idx += 1
@@ -519,11 +507,7 @@ class MuJoCoYAMEnv(gym.Env):
             if name is None:
                 raise ValueError("Robot joints must be named for scene reloads.")
             start = int(self.model.jnt_qposadr[joint_id])
-            stop = (
-                int(self.model.jnt_qposadr[joint_id + 1])
-                if joint_id + 1 < self.model.njnt
-                else self.model.nq
-            )
+            stop = int(self.model.jnt_qposadr[joint_id + 1]) if joint_id + 1 < self.model.njnt else self.model.nq
             self._robot_qpos_slices[name] = slice(start, stop)
 
     def reset(
@@ -535,9 +519,7 @@ class MuJoCoYAMEnv(gym.Env):
     ):
         randomization_request = (options or {}).get("randomization")
         if self._task_spec is not None:
-            randomization_request = self._task_spec.resolve_reset_request(
-                randomization_request
-            )
+            randomization_request = self._task_spec.resolve_reset_request(randomization_request)
         retained = None
         if not randomize and self._task_runtime is not None:
             retained_state = getattr(self._task_runtime, "retained_randomization", None)
@@ -548,7 +530,9 @@ class MuJoCoYAMEnv(gym.Env):
             if restorer is None or restorer._env_ref is not self:
                 raise RuntimeError("Retained episode requires its bound scene restorer.")
             restorer.apply(
-                self.model, self.data, retained,
+                self.model,
+                self.data,
+                retained,
                 keep_arm_state=(options or {}).get("keep_arm_state", False),
             )
             super().reset(seed=seed)
@@ -588,9 +572,7 @@ class MuJoCoYAMEnv(gym.Env):
             self._task_randomizer = randomizer
         self._physics_observer = None
         super().reset(seed=seed)
-        self.initialize_randomization(
-            keep_arm_state=(options or {}).get("keep_arm_state", False)
-        )
+        self.initialize_randomization(keep_arm_state=(options or {}).get("keep_arm_state", False))
 
         # _task_randomizer (set by make_env) takes priority over TASK_RANDOMIZERS
         # so that model-swapping tasks (e.g. inhand_transfer) work correctly.
@@ -602,9 +584,7 @@ class MuJoCoYAMEnv(gym.Env):
                 seed=seed,
                 request=randomization_request,
             )
-            self._last_randomization.metadata["physics_profile"] = (
-                self.physics_profile_metadata()
-            )
+            self._last_randomization.metadata["physics_profile"] = self.physics_profile_metadata()
             episode = self.prepare_randomization(self._last_randomization)
 
         self.finalize_randomization(
@@ -663,9 +643,7 @@ class MuJoCoYAMEnv(gym.Env):
         false, after any scene replacement and before evaluation.
         """
         if state is not None and (restorer is None or restorer._env_ref is not self):
-            raise ValueError(
-                "Episode state requires a restorer bound to this environment."
-            )
+            raise ValueError("Episode state requires a restorer bound to this environment.")
         self._validate_physics_observation_cadence()
         if episode is None:
             episode = self.prepare_randomization(state)
@@ -677,9 +655,7 @@ class MuJoCoYAMEnv(gym.Env):
                 self.prompt = str(prompt)
         if self._task_runtime is not None:
             if not keep_arm_state:
-                initialize_pose = getattr(
-                    self._task_runtime, "initialize_robot_pose", None
-                )
+                initialize_pose = getattr(self._task_runtime, "initialize_robot_pose", None)
                 if initialize_pose is not None:
                     initialize_pose(self.model, self.data)
             episode_kwargs = {} if episode is None else {"episode": episode}
@@ -690,6 +666,7 @@ class MuJoCoYAMEnv(gym.Env):
                 **episode_kwargs,
             )
 
+        self._refresh_task_textures()
         self._reset_camera_backend()
         self._step_task_eval = None
         source = self._step_evaluator
@@ -705,27 +682,19 @@ class MuJoCoYAMEnv(gym.Env):
                     self.model,
                     state,
                 )
-            if self._last_randomization is not None and hasattr(
-                source, "set_active_trash_joints"
-            ):
-                trash_joints = getattr(self._last_randomization, "metadata", {}).get(
-                    "trash_joints"
-                )
+            if self._last_randomization is not None and hasattr(source, "set_active_trash_joints"):
+                trash_joints = getattr(self._last_randomization, "metadata", {}).get("trash_joints")
                 if trash_joints is not None:
                     source.set_active_trash_joints(trash_joints)
-            if self._last_randomization is not None and hasattr(
-                source, "set_active_object_joints"
-            ):
-                active_joints = getattr(self._last_randomization, "metadata", {}).get(
-                    "active_object_joints"
-                )
+            if self._last_randomization is not None and hasattr(source, "set_active_object_joints"):
+                active_joints = getattr(self._last_randomization, "metadata", {}).get("active_object_joints")
                 if active_joints is not None:
                     source.set_active_object_joints(active_joints)
-            if self._step_updates:
-                self._update_step_task_eval()
             if self._physics_evaluator is not None:
                 self._physics_evaluator.after_reset(self.model, self.data)
                 self._physics_observer = self._physics_evaluator.after_physics_step
+            if self._step_updates:
+                self._update_step_task_eval()
         self._sync_prompt_from_task_runtime()
 
         self.cur_step = 0
@@ -740,6 +709,21 @@ class MuJoCoYAMEnv(gym.Env):
         """
 
         self._validate_physics_observation_cadence()
+        action = self._as_single_action(action)
+        self._begin_observed_action()
+        return self._step_action(action, render_obs=render_obs)
+
+    def _begin_observed_action(self) -> None:
+        if self._task_runtime is not None:
+            begin = getattr(self._task_runtime, "begin_observed_action", None)
+            if begin is not None:
+                begin(
+                    self.data,
+                    self._action_observation_token,
+                    self._action_observation_prompt,
+                )
+
+    def _step_action(self, action: np.ndarray, *, render_obs: bool):
         obs = self._apply_single_action(action, render_obs=render_obs)
         reward, info = self._task_step_info()
         terminated, truncated = self._episode_status(info)
@@ -749,20 +733,20 @@ class MuJoCoYAMEnv(gym.Env):
         """Apply a ``(chunk_dim, 14)`` action chunk and return chunk history."""
 
         action_chunk = self._as_action_chunk(action_chunk)
+        self._validate_physics_observation_cadence()
+        self._begin_observed_action()
         all_obs = []
         reward = 0.0
         terminated = False
         truncated = False
         info: dict[str, Any] = {}
         for i in range(self.chunk_dim):
-            obs, reward, terminated, truncated, info = self.step(
+            obs, reward, terminated, truncated, info = self._step_action(
                 action_chunk[i],
                 render_obs=True,
             )
             if obs is None:
-                raise RuntimeError(
-                    "step_chunk(render_obs=True) returned no observation"
-                )
+                raise RuntimeError("step_chunk(render_obs=True) returned no observation")
             all_obs.append(obs)
             if terminated or truncated:
                 break
@@ -810,8 +794,7 @@ class MuJoCoYAMEnv(gym.Env):
         action = np.asarray(action_14d, dtype=np.float32)
         if action.size != self.single_timestep_action_dim:
             raise ValueError(
-                "step() expects one 14D policy action; "
-                "use step_chunk() for a (chunk_dim, 14) action chunk"
+                "step() expects one 14D policy action; use step_chunk() for a (chunk_dim, 14) action chunk"
             )
         return action.reshape(self.single_timestep_action_dim)
 
@@ -843,13 +826,11 @@ class MuJoCoYAMEnv(gym.Env):
         terminated = bool(
             (self.terminate_on_success and task_success)
             or (self.terminate_on_failure and task_failed)
+            or info.get("task_eval", {}).get("task_terminated", False)
         )
         info["task_failed"] = task_failed
         info["terminate_on_failure"] = self.terminate_on_failure
-        time_limit_reached = (
-            self.max_episode_steps is not None
-            and self.cur_step >= self.max_episode_steps
-        )
+        time_limit_reached = self.max_episode_steps is not None and self.cur_step >= self.max_episode_steps
         truncated = bool(time_limit_reached and not terminated)
         info["episode_step"] = self.cur_step
         info["terminate_on_success"] = self.terminate_on_success
@@ -871,6 +852,12 @@ class MuJoCoYAMEnv(gym.Env):
     def physics_profile_metadata(self) -> dict[str, Any] | None:
         """Return the physics condition to store alongside scene XML and state."""
         return None if self.physics_profile is None else self.physics_profile.to_dict()
+
+    def hardware_metadata(self) -> dict[str, Any]:
+        """Return the native crank hardware and its live actuator calibration."""
+        from abc_sim.plugins import robot_hardware_metadata
+
+        return robot_hardware_metadata(self.model, "crank")
 
     def close(self):
         self._close_camera_backend()
@@ -914,12 +901,8 @@ class MuJoCoYAMEnv(gym.Env):
         qpos = self.data.qpos
         if not self._arm_state_initialized:
             qpos = self.model.qpos0.copy()
-            self._write_policy_qpos(
-                qpos, self.get_init_q().astype(np.float32, copy=True)
-            )
-        return {
-            name: qpos[span].copy() for name, span in self._robot_qpos_slices.items()
-        }
+            self._write_policy_qpos(qpos, self.get_init_q().astype(np.float32, copy=True))
+        return {name: qpos[span].copy() for name, span in self._robot_qpos_slices.items()}
 
     def _set_robot_qpos(self, pose: dict[str, np.ndarray]) -> None:
         """Restore a complete physical robot pose after a compatible scene reload."""
@@ -957,10 +940,7 @@ class MuJoCoYAMEnv(gym.Env):
             mujoco.mj_step(self.model, self.data)
             if observer is not None:
                 observer(self.model, self.data)
-            if self._step_updates and (
-                (step + 1) % self._step_update_interval == 0
-                or step == num_steps - 1
-            ):
+            if self._step_updates and ((step + 1) % self._step_update_interval == 0 or step == num_steps - 1):
                 # Refresh only when scoring needs the integrated positions/contacts.
                 # Always score the final state, including a partial control step.
                 if self._step_requires_position_refresh:
@@ -999,6 +979,11 @@ class MuJoCoYAMEnv(gym.Env):
             dtype=np.float32,
         )
 
+    @property
+    def task_runtime(self):
+        """Task-owned interaction and observation state, when present."""
+        return self._task_runtime
+
     def get_state(self) -> np.ndarray:
         """Return the current 14D policy-space state from MuJoCo qpos."""
         return self.project_state_from_qpos(self.data.qpos)
@@ -1021,9 +1006,7 @@ class MuJoCoYAMEnv(gym.Env):
         resolved = resolve_task(task)
         env_task = resolved.env_task or task
         task_spec = resolved.task_spec or maybe_get_task_spec(task)
-        reset_request = (
-            task_spec.reset_request_options() if task_spec is not None else None
-        )
+        reset_request = task_spec.reset_request_options() if task_spec is not None else None
         if self._prompt_override is not None:
             prompt = self._prompt_override
         elif task_spec is not None:
@@ -1074,7 +1057,7 @@ class MuJoCoYAMEnv(gym.Env):
             return self._physics_evaluator.evaluate_model_data(self.model, self.data)
         evaluate_model_data = getattr(source, "evaluate_model_data", None)
         if evaluate_model_data is not None:
-            if not self._step_updates:
+            if not self._step_updates and getattr(source, "requires_position_refresh", True):
                 # Contact-based tasks still need current state when explicitly
                 # scored, without refreshing after every physics integration.
                 mujoco.mj_fwdPosition(self.model, self.data)
@@ -1090,21 +1073,22 @@ class MuJoCoYAMEnv(gym.Env):
             images = self._render_cameras()
         else:
             images = {
-                name: np.zeros(
-                    (3, self._camera_height, self._camera_width), dtype=np.uint8
-                )
+                name: np.zeros((3, self._camera_height, self._camera_width), dtype=np.uint8)
                 for name in self.camera_names
             }
 
         masks = {name: True for name in self.camera_names}
         sim_time = np.asarray(self.data.time, dtype=np.float64)
         timestamps = {name: sim_time.copy() for name in self.camera_names}
+        observation_token = getattr(self._task_runtime, "observation_token", None)
+        self._action_observation_token = observation_token(self.data) if observation_token is not None else None
+        self._action_observation_prompt = self.prompt
 
         return {
             "images": images,
             "masks": masks,
             "state": state,
-            "prompt": self.prompt,
+            "prompt": self._action_observation_prompt,
             "camera_timestamps": timestamps,
         }
 
@@ -1112,10 +1096,7 @@ class MuJoCoYAMEnv(gym.Env):
         """Render all cameras and return (3, H, W) uint8 images."""
         if self._camera_provider is not None:
             frames = self._camera_provider.frames_for_step(self.cur_step, self.data.time)
-            return {
-                name: frame.transpose(2, 0, 1).copy()
-                for name, frame in frames.items()
-            }
+            return {name: frame.transpose(2, 0, 1).copy() for name, frame in frames.items()}
 
         images = {}
         for name in self.camera_names:
@@ -1126,9 +1107,7 @@ class MuJoCoYAMEnv(gym.Env):
 
     def get_init_q(self) -> np.ndarray:
         """Return concatenated init_q across all robots as a flat 14D array."""
-        return np.concatenate(
-            [np.array(self.config.robots[name].init_q) for name in self.robot_names]
-        )
+        return np.concatenate([np.array(self.config.robots[name].init_q) for name in self.robot_names])
 
     def _stack_obs(self, obses: list[dict]) -> dict:
         """Stack a list of observations into chunked arrays."""
@@ -1137,10 +1116,7 @@ class MuJoCoYAMEnv(gym.Env):
             if isinstance(obses[0][key], str):
                 stacked[key] = obses[0][key]
             elif isinstance(obses[0][key], dict):
-                stacked[key] = {
-                    k: np.stack([obs[key][k] for obs in obses])
-                    for k in obses[0][key]
-                }
+                stacked[key] = {k: np.stack([obs[key][k] for obs in obses]) for k in obses[0][key]}
             else:
                 stacked[key] = np.stack([obs[key] for obs in obses])
         return stacked

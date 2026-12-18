@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields as _fields
+from dataclasses import dataclass
+from dataclasses import fields as _fields
 from typing import Any
+
+from .assets.drawer_properties import DrawerPropertiesCfg
 
 _NUTS_BOLTS_MAX_OBJECTS_PER_TYPE = 20
 _LEGO_MAX_BLOCKS_PER_COLOR = 9
@@ -29,8 +32,7 @@ class DishRackResetRequest:
             return value
         if not isinstance(value, dict):
             raise TypeError(
-                "DishRack reset request must be a dict or DishRackResetRequest, "
-                f"got {type(value).__name__}"
+                f"DishRack reset request must be a dict or DishRackResetRequest, got {type(value).__name__}"
             )
 
         def _optional_str(key: str) -> str | None:
@@ -84,10 +86,7 @@ class MugResetRequest:
         if isinstance(value, cls):
             return value
         if not isinstance(value, dict):
-            raise TypeError(
-                "Mug reset request must be a dict or MugResetRequest, "
-                f"got {type(value).__name__}"
-            )
+            raise TypeError(f"Mug reset request must be a dict or MugResetRequest, got {type(value).__name__}")
 
         raw_variant = value.get("mug_variant")
         raw_variants = value.get("mug_variants")
@@ -102,9 +101,7 @@ class MugResetRequest:
         if raw_variant_pool is None:
             mug_variant_pool = None
         elif isinstance(raw_variant_pool, str):
-            mug_variant_pool = tuple(
-                item.strip() for item in raw_variant_pool.split(",") if item.strip()
-            )
+            mug_variant_pool = tuple(item.strip() for item in raw_variant_pool.split(",") if item.strip())
         else:
             mug_variant_pool = tuple(str(variant) for variant in raw_variant_pool)
 
@@ -168,8 +165,7 @@ class WaterBottleResetRequest:
             return value
         if not isinstance(value, dict):
             raise TypeError(
-                "WaterBottle reset request must be a dict or WaterBottleResetRequest, "
-                f"got {type(value).__name__}"
+                f"WaterBottle reset request must be a dict or WaterBottleResetRequest, got {type(value).__name__}"
             )
 
         raw_variant = value.get("bottle_variant")
@@ -222,10 +218,7 @@ class ChessResetRequest:
         if isinstance(value, cls):
             return value
         if not isinstance(value, dict):
-            raise TypeError(
-                "Chess reset request must be a dict or ChessResetRequest, "
-                f"got {type(value).__name__}"
-            )
+            raise TypeError(f"Chess reset request must be a dict or ChessResetRequest, got {type(value).__name__}")
 
         scenario = value.get("scenario")
         color_mode = value.get("color_mode")
@@ -268,10 +261,7 @@ class SweepResetRequest:
         if isinstance(value, cls):
             return value
         if not isinstance(value, dict):
-            raise TypeError(
-                "Sweep reset request must be a dict or SweepResetRequest, "
-                f"got {type(value).__name__}"
-            )
+            raise TypeError(f"Sweep reset request must be a dict or SweepResetRequest, got {type(value).__name__}")
         raw_trash_count = value.get("trash_count")
         randomize_scales = value.get("randomize_scales")
         if randomize_scales is not None:
@@ -297,8 +287,7 @@ class ConveyorPickResetRequest:
             return value
         if not isinstance(value, dict):
             raise TypeError(
-                "Conveyor reset request must be a dict or ConveyorPickResetRequest, "
-                f"got {type(value).__name__}"
+                f"Conveyor reset request must be a dict or ConveyorPickResetRequest, got {type(value).__name__}"
             )
         unknown = set(value) - {"belt_speed_min_m_s", "belt_speed_max_m_s"}
         if unknown:
@@ -346,12 +335,8 @@ class NutsBoltsResetRequest(SortingResetRequest):
     def __post_init__(self) -> None:
         for name in ("nut_count", "bolt_count"):
             value = getattr(self, name)
-            if value is not None and (
-                type(value) is not int or not 1 <= value <= _NUTS_BOLTS_MAX_OBJECTS_PER_TYPE
-            ):
-                raise ValueError(
-                    f"{name} must be an integer between 1 and {_NUTS_BOLTS_MAX_OBJECTS_PER_TYPE}."
-                )
+            if value is not None and (type(value) is not int or not 1 <= value <= _NUTS_BOLTS_MAX_OBJECTS_PER_TYPE):
+                raise ValueError(f"{name} must be an integer between 1 and {_NUTS_BOLTS_MAX_OBJECTS_PER_TYPE}.")
 
 
 @dataclass(frozen=True)
@@ -362,25 +347,25 @@ class LegoBlocksResetRequest(SortingResetRequest):
 
     def __post_init__(self) -> None:
         value = self.blocks_per_color
-        if value is not None and (
-            type(value) is not int or not 1 <= value <= _LEGO_MAX_BLOCKS_PER_COLOR
-        ):
-            raise ValueError(
-                f"blocks_per_color must be an integer between 1 and {_LEGO_MAX_BLOCKS_PER_COLOR}."
-            )
+        if value is not None and (type(value) is not int or not 1 <= value <= _LEGO_MAX_BLOCKS_PER_COLOR):
+            raise ValueError(f"blocks_per_color must be an integer between 1 and {_LEGO_MAX_BLOCKS_PER_COLOR}.")
 
 
 @dataclass(frozen=True)
 class MultiDrawerSearchResetRequest:
-    """Optional exact target count for the drawer search sequence."""
+    """Optional exact target and cabinet counts for the drawer search sequence."""
 
     target_count: int | None = None
+    stack_count: int | None = None
+    drawer_properties: DrawerPropertiesCfg | None = None
 
     def __post_init__(self) -> None:
-        if self.target_count is not None and (
-            type(self.target_count) is not int or not 1 <= self.target_count <= 4
-        ):
+        if self.target_count is not None and (type(self.target_count) is not int or not 1 <= self.target_count <= 4):
             raise ValueError("target_count must be an integer between 1 and 4.")
+        if self.stack_count is not None and (type(self.stack_count) is not int or not 1 <= self.stack_count <= 3):
+            raise ValueError("stack_count must be an integer between 1 and 3.")
+        if self.drawer_properties is not None:
+            object.__setattr__(self, "drawer_properties", DrawerPropertiesCfg.from_value(self.drawer_properties))
 
     @classmethod
     def from_value(cls, value: Any | None) -> MultiDrawerSearchResetRequest:
@@ -405,4 +390,4 @@ class _ChessPlacementFailure(RuntimeError):
     """Internal signal that one chess placement attempt should be retried."""
 
 
-__all__ = [name for name in globals() if not name.startswith('__')]
+__all__ = [name for name in globals() if not name.startswith("__")]
