@@ -6,13 +6,16 @@ Per seed (own streams, independent of the pack's scene streams):
   k targets     1, 2 or 3 (uniform).  Each slot is a library bread with p 0.75 (bag) / 0.5 (tray, bowl), else a real
                 pick-catalogue object of a new class.  All breads in the scene are targets (they start on the bread tray).
   distractors   2-4 real catalogue objects, all of classes not used by any target (the prompt never needs "which one").
+  tong pose     always robot-right; tips always point away from the robot.
 Evaluator (TongPPEval) = the pack's bread -> bag tongs evaluator with the catalogue targets / distractors registered as extra
 "bread" keys (50+i): success = every target released inside the receptacle, resting, supported, carried with the tongs;
-robot touching any object or the tongs lifting a distractor >= 30 mm -> failure, reward -0.5.
+Each target's first genuine tongs lift earns 0.5/N permanently; its current valid placement earns 0.5/N.
+Wrong picks, drops and direct hand contact are recoverable incidents with no penalty or task termination.
 Pack modules are imported lazily (after the plugin's _use_pack("pick")).
 """
 from __future__ import annotations
 
+from copy import deepcopy
 import os
 import re
 
@@ -33,6 +36,11 @@ CLAYOUT = dict(tray=dict(x=(0.33, 0.95), y=(-0.45, 0.45), yaw=(-np.pi / 2, np.pi
                bowl=dict(x=(0.36, 0.85), y=(-0.47, 0.47), yaw=(-np.pi, np.pi), reach=0.56))
 OBJ_REGION = dict(x=(0.33, 1.11), y=(-0.51, 0.51), reach=0.56, base_clear=0.13, gap=0.03, tries=400, restarts=40)
 GOAL_Z_EXTRA = 0.06          # interior box height above the rim (things may stick out of a bowl / tray)
+SCENE_LAYOUT_ATTEMPTS = 16
+
+
+class _PlacementError(RuntimeError):
+    """The sampled layout cannot accommodate every required object."""
 
 
 def obj_class(name: str) -> str:
@@ -104,6 +112,93 @@ def sample_prompt(rng, nouns: list[str], rec: dict) -> str:
 _CACHE: dict = {}
 
 
+def _evaluator_class(BR):
+    """Bind target reward tracking to the selected asset pack's contact evaluator."""
+    class TongPPEval(BR.BreadTongsEvaluator):
+        """bread -> bag evaluator over breads + catalogue objects (keys 50+i) into the 'bag' body (bag / tray / bowl)."""
+
+        def __init__(self, objects=(), wrong_lift_mm=30.0, goal_name="bag", **kw):
+            super().__init__(**kw)
+            self.objects = [(str(k), str(b)) for k, b in objects]
+            self.wrong_lift = float(wrong_lift_mm) / 1000.0
+            self.goal_name = goal_name
+
+        def _bind_extra(self, m):
+            for k, body in self.objects:
+                bodies = self._sub(body)
+                if not bodies:
+                    raise ValueError(f"no body {body}")
+                self.breads[k] = dict(flex=-1, bodies=bodies)
+                for b in bodies:
+                    self.bown[b] = BR.BREAD0 + int(k)
+                self.gown[np.isin(m.geom_bodyid, list(bodies))] = BR.BREAD0 + int(k)
+            super()._bind_extra(m)
+
+        def after_reset(self, m, d):
+            super().after_reset(m, d)
+            if not self.targets or len(set(self.targets)) != len(self.targets_cfg):
+                raise ValueError("tongs_pick_place requires all requested targets in the scene")
+            self.lift_eligible = {k: True for k in self.targets}
+
+        def after_physics_step(self, m, d):
+            carried = dict(self.carried)
+            ever_success, success_step = self.ever_success, self.success_step
+            super().after_physics_step(m, d)
+            for k in self.targets:
+                contacts = self.touch.get(BR.BREAD0 + int(k), set())
+                if any(BR._robot(c) for c in contacts):
+                    self.lift_eligible[k] = False
+                elif contacts & set(BR.SUPPORT) or any(BR._bread(c) for c in contacts):
+                    self.lift_eligible[k] = True
+                if not self.lift_eligible[k]:
+                    # A hand transfer must return to support before a fresh tool lift can qualify.
+                    self.carried[k] = carried[k]
+                    self.attr[k] = self.credited[k] = False
+            complete = all(self.credited.values())
+            self.ever_success = ever_success or complete
+            self.success_step = self.nstep if complete and not ever_success else success_step
+
+        def _extra_step(self, m, d):
+            super()._extra_step(m, d)
+            for k in self.excluded:
+                s = self.touch.get(BR.BREAD0 + int(k), set())
+                if not ({BR.T_HEAD_L, BR.T_HEAD_R} <= s) or any(not BR._tongs(x) for x in s) or not self.held:
+                    continue
+                if float(self._centre(d, k)[2]) - float(self.spawn[k][2]) >= self.wrong_lift:
+                    self._fail(f"distractor{k}_picked_wrong_object")
+
+        @property
+        def robot_failed(self):
+            return False
+
+        @property
+        def terminated(self):
+            return False
+
+        def _reward(self):
+            return 0.5 * (sum(self.carried.values()) + sum(self.credited.values())) / len(self.targets)
+
+        def _stage(self):
+            if all(self.credited.values()):
+                return "success"
+            return "carrying" if any(self.carried.values()) else "start"
+
+        def _metrics(self):
+            metrics = super()._metrics()
+            metrics.update(failed=False, task_terminated=False, failures=[], incidents=list(self.failures),
+                           lift_eligible=dict(self.lift_eligible),
+                           reward_components=dict(lift=float(0.5 * sum(self.carried.values()) / len(self.targets)),
+                                                  placement=float(0.5 * sum(self.credited.values()) / len(self.targets))))
+            return metrics
+
+        def evaluate_model_data(self, m, d):
+            result = super().evaluate_model_data(m, d)
+            return BR.TaskEvalResult(reward=result.reward, success=np.asarray([all(self.credited.values())]),
+                                     metrics=result.metrics)
+
+    return TongPPEval
+
+
 def classes():
     """(TongPickPlaceEnv, TongPPEval, TongPickPlaceTask) bound to the currently imported pack modules."""
     import bread_env_v3 as BE3
@@ -167,7 +262,8 @@ def classes():
             ds = [dict(key=str(50 + i), name=c["name"], cls=obj_class(c["name"]), body=b, pose=ps)
                   for i, (b, c, ps) in enumerate(self.pp_objects) if i >= len(self._tpool)]
             pr["pick_place"] = dict(dest=self.dest, receptacle=self.rec, n_targets=k, n_breads=nb, targets=tg,
-                                    distractors=ds, streams={f: s for f, s in STREAMS.items()})
+                                    distractors=ds, streams={f: s for f, s in STREAMS.items()},
+                                    layout_attempts=self._layout_attempts)
             pr["pick"] = None
 
         # ---------------------------------------------------------------- receptacle draws (before the build)
@@ -224,35 +320,66 @@ def classes():
             return BE3.BreadEnvV3._apply_friction(self)
 
         def _build(self, w, h):
+            self.layout = self._sample_layout()
+            placements, receptacle_pose = self._place_scene()
             spec = BT.BreadPlaceEnv._build(self, w, h)
             if self.nb == 0:
                 for nm in ("bread0", "tray"):
                     b = next((b for b in spec.worldbody.bodies if b.name == nm), None)
                     if b is not None:
                         spec.delete(b)
-            K = self._pick_blocked()
-            if self.nb > 0 and self.layout:
-                K.append((BE3._corners(BE3._rect("tray", 0), *self.layout["tray"]), 0.03))
-            if self.dest == "bag" and self.layout:
-                K.append((BE3._corners(BE3._rect("bag", 0), *self.layout["bag"]), 0.03))
-                self.rec["pose"] = [round(float(v), 4) for v in self.layout["bag"]]
-            else:
-                xyyaw = self._place_rec_shrink(K)
-                self.rec["pose"] = [round(float(v), 4) for v in xyyaw]
-                K.append((BE3._corners(self._rec_rect(), *xyyaw), 0.03))
-                (self._add_tray2 if self.rec["kind"] == "tray" else self._add_bowl)(spec, *xyyaw)
+            if receptacle_pose is not None:
+                (self._add_tray2 if self.rec["kind"] == "tray" else self._add_bowl)(spec, *receptacle_pose)
             self.pp_objects = []
-            for i, (c, xy, yaw) in enumerate(self._place_objs(K)):
+            for i, (c, xy, yaw) in enumerate(placements):
                 body = f"pp_o{i}"
                 self.pp_objects.append((body, c, self._add_obj(spec, c, body, body, xy, yaw)))
             return spec
+
+        def _sample_layout(self):
+            """Place the full scene with reachable tongs opening along station +X."""
+            cfg = deepcopy(BE3.LAYOUT)
+            # Station +Y is robot-left. Keep the hinge on robot-right.
+            cfg["tongs"]["y"] = (cfg["tongs"]["y"][0], -0.06)
+            cfg["tongs"]["yaw"] = (0.0, 0.0)
+            return BE4.sample_layout_robot(self._R["scene_layout"], BE3.LAYOUT_TONGS_L, cfg=cfg)
+
+        def _place_scene(self):
+            """Draw a complete feasible layout before constructing its physics bodies."""
+            original_rec = deepcopy(self.rec)
+            for attempt in range(SCENE_LAYOUT_ATTEMPTS):
+                self._layout_attempts = attempt + 1
+                self.rec = deepcopy(original_rec)
+                K = self._pick_blocked()
+                if self.nb > 0 and self.layout:
+                    K.append((BE3._corners(BE3._rect("tray", 0), *self.layout["tray"]), 0.03))
+                try:
+                    receptacle_pose = None
+                    if self.dest == "bag" and self.layout:
+                        K.append((BE3._corners(BE3._rect("bag", 0), *self.layout["bag"]), 0.03))
+                        self.rec["pose"] = [round(float(v), 4) for v in self.layout["bag"]]
+                    else:
+                        receptacle_pose = self._place_rec_shrink(K)
+                        self.rec["pose"] = [round(float(v), 4) for v in receptacle_pose]
+                        K.append((BE3._corners(self._rec_rect(), *receptacle_pose), 0.03))
+                    return self._place_objs(K), receptacle_pose
+                except _PlacementError:
+                    if self.layout is None or attempt + 1 == SCENE_LAYOUT_ATTEMPTS:
+                        from abc_sim import RandomizationSamplingError
+
+                        raise RandomizationSamplingError(
+                            f"pick_place: no feasible target placement after {attempt + 1} scene layouts"
+                        )
+                    # Preserve targets and physical draws; advance only the scene-layout stream.
+                    self.layout = self._sample_layout()
+            raise AssertionError("The bounded scene sampler must return or raise.")
 
         def _place_rec_shrink(self, K):
             """crowded tables: shrink the receptacle in 8 % steps (down to 0.6x of its draw) before giving up"""
             for i in range(7):
                 try:
                     return self._place_rec(K)
-                except RuntimeError:
+                except _PlacementError:
                     if i == 6:
                         raise
                 f = 0.92
@@ -284,30 +411,53 @@ def classes():
                 if any(BE3._overlap(Q, P, mg) for P, mg in K):
                     continue
                 return x, y, yaw
-            raise RuntimeError("pick_place: no feasible receptacle pose")
+            raise _PlacementError("pick_place: no feasible receptacle pose")
+
+        @staticmethod
+        def _object_footprint(c):
+            """Enclosing collision quad in the recorded resting frame, relative to the placed centre."""
+            with np.load(c["path"]) as obj:
+                points = PE.col_points(obj) @ PE.q2m(obj["rest_quat"]).T
+            points = points[:, :2] - c["c_xy"]
+            areas, quads = [], []
+            # The catalogue measures horizontal width on this same orientation grid.
+            for angle in np.deg2rad(np.arange(0, 180, 2)):
+                cosine, sine = np.cos(angle), np.sin(angle)
+                projected = points @ np.array([[cosine, sine], [-sine, cosine]])
+                lower, upper = projected.min(0), projected.max(0)
+                areas.append(np.prod(upper - lower))
+                quads.append(BE3._corners((lower[0], upper[0], lower[1], upper[1]), 0, 0, -angle))
+            return quads[int(np.argmin(areas))]
 
         def _place_objs(self, K):
-            """discs: every target required (restart otherwise), then up to n_dis distractors best-effort"""
+            """Yaw-aware collision bounds; require every target, then place up to n_dis distractors."""
             R, rng = OBJ_REGION, self._RR["poses"]
+            footprints = {}
             for _ in range(R["restarts"]):
-                out, ok, nd = [], True, 0
+                out, occupied, ok, nd = [], [], True, 0
                 for j, c in enumerate(self._tpool + self._dpool):
                     tgt = j < len(self._tpool)
                     if not tgt and nd >= self.n_dis:
                         break
                     r = c["r_xy"]
+                    if c["name"] not in footprints:
+                        footprints[c["name"]] = self._object_footprint(c)
                     for _ in range(R["tries"]):
                         x, y = float(rng.uniform(*R["x"])), float(rng.uniform(*R["y"]))
-                        if x - r < R["x"][0] or x + r > R["x"][1] or y - r < R["y"][0] or y + r > R["y"][1]:
+                        yaw = float(rng.uniform(-np.pi, np.pi))
+                        cosine, sine = np.cos(yaw), np.sin(yaw)
+                        Q = footprints[c["name"]] @ np.array([[cosine, sine], [-sine, cosine]]) + [x, y]
+                        if (Q[:, 0].min() < R["x"][0] or Q[:, 0].max() > R["x"][1]
+                                or Q[:, 1].min() < R["y"][0] or Q[:, 1].max() > R["y"][1]):
                             continue
                         db = [float(np.hypot(x - bx, y - by)) for bx, by in BE3.ARM_BASES]
                         if min(db) - r < R["base_clear"] or min(db) > R["reach"]:
                             continue
-                        if any(BE3._overlap(BE3._corners((-r, r, -r, r), x, y, 0.0), Q, mg) for Q, mg in K):
+                        if any(BE3._overlap(Q, P, mg) for P, mg in K):
                             continue
-                        if any(np.hypot(x - p[0], y - p[1]) < r + q["r_xy"] + R["gap"] for q, p, _ in out):
+                        if any(BE3._overlap(Q, P, R["gap"]) for P in occupied):
                             continue
-                        out.append((c, (x, y), float(rng.uniform(-np.pi, np.pi)))); nd += (not tgt); break
+                        out.append((c, (x, y), yaw)); occupied.append(Q); nd += (not tgt); break
                     else:
                         if tgt:
                             ok = False; break
@@ -316,7 +466,7 @@ def classes():
                         self.n_dis = len(out) - len(self._tpool)
                     self._dpool = [c for c, _, _ in out[len(self._tpool):]]
                     return out
-            raise RuntimeError("pick_place: could not place the target objects")
+            raise _PlacementError("pick_place: could not place the target objects")
 
         # ---------------------------------------------------------------- receptacle builders (place pack, as is)
         def _add_tray2(self, spec, x, y, yaw):
@@ -373,38 +523,7 @@ def classes():
                               condim=int(bw["condim"]), friction=fr, solref=[0.01, 1], solimp=[0.9, 0.95, 0.001, 0.5, 2],
                               mass=0)
 
-    class TongPPEval(BR.BreadTongsEvaluator):
-        """bread -> bag evaluator over breads + catalogue objects (keys 50+i) into the 'bag' body (bag / tray / bowl)."""
-
-        def __init__(self, objects=(), wrong_lift_mm=30.0, goal_name="bag", **kw):
-            super().__init__(**kw)
-            self.objects = [(str(k), str(b)) for k, b in objects]
-            self.wrong_lift = float(wrong_lift_mm) / 1000.0
-            self.goal_name = goal_name
-
-        def _bind_extra(self, m):
-            for k, body in self.objects:
-                bodies = self._sub(body)
-                if not bodies:
-                    raise ValueError(f"no body {body}")
-                self.breads[k] = dict(flex=-1, bodies=bodies)
-                for b in bodies:
-                    self.bown[b] = BR.BREAD0 + int(k)
-                self.gown[np.isin(m.geom_bodyid, list(bodies))] = BR.BREAD0 + int(k)
-            super()._bind_extra(m)
-
-        def _extra_step(self, m, d):
-            super()._extra_step(m, d)
-            for k in self.excluded:
-                s = self.touch.get(BR.BREAD0 + int(k), set())
-                if not ({BR.T_HEAD_L, BR.T_HEAD_R} <= s) or any(not BR._tongs(x) for x in s) or not self.held:
-                    continue
-                if float(self._centre(d, k)[2]) - float(self.spawn[k][2]) >= self.wrong_lift:
-                    self._fail(f"distractor{k}_picked_wrong_object")
-
-        @property
-        def robot_failed(self):
-            return bool(super().robot_failed) or any(f["why"].endswith("_picked_wrong_object") for f in self.failures)
+    TongPPEval = _evaluator_class(BR)
 
     class TongPickPlaceTask(BT.BreadTask):
         def __init__(self, seed=0, robot="linear", substeps=25, max_seconds=60.0, eval_kw=None, **env_kw):
@@ -424,6 +543,7 @@ def classes():
             for a in self._act:
                 j = m.actuator_trnid[m.actuator(a).id, 0]
                 self._jq.append(m.jnt_qposadr[j]); self._jv.append(m.jnt_dofadr[j])
+            self._setup_gripper(m)
             from abc_sim.config import get_i2rt_sim_config
 
             robots = get_i2rt_sim_config().robots
