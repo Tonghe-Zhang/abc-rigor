@@ -717,7 +717,13 @@ unrecognized `--task` fails immediately with the full catalogue in the error.
 `put_plastic_bottles_in_bin`; every spelling builds the same environment and
 scores with the same shared evaluator, which scores each bottle's centre of
 mass against the tapered interior measured from the bin's collision mesh, with
-a height cap based on the bottle's own collision reach. (Until August 2026,
+a height cap based on the bottle's own collision reach. A bin tilted more than
+60 degrees from upright earns no bottle credit, even when a bottle centre
+falls inside the tipped volume. The `bin_upright_z` metric is the vertical
+component of the bin's opening axis. To reproduce the earlier geometry-only
+score, set the evaluator option `bin_upright_z_min` to `-1`.
+
+(Until August 2026,
 `put_bottles` selected a separate scene that `eval_policy.py` built itself —
 6 bottles near unit scale from a synthetic home pose. That native path is
 retired; numbers measured in it live in the archived eval summaries and are
