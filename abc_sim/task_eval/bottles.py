@@ -217,6 +217,7 @@ class BottlesInBinEvaluator:
     """Score the throw-bottles task from bottle centres in the bin's frame.
 
     Membership uses the geometry-derived inner walls, floor, and rim height.
+    As in the put-bottles task, the bin may tilt up to 60 degrees by default.
     """
 
     def __init__(
@@ -226,10 +227,12 @@ class BottlesInBinEvaluator:
         spec: SimTaskSpec,
         success_count: int | None = None,
         floor_tolerance_m: float = 0.005,
+        bin_upright_z_min: float = 0.5,
     ) -> None:
         self.model = model
         self.spec = spec
         self.floor_tolerance_m = float(floor_tolerance_m)
+        self.bin_upright_z_min = float(bin_upright_z_min)
 
         self.bottle_names, self._bottle_qpos_addrs = _resolve_bottle_qpos_addrs(model)
         if success_count is None:
@@ -352,6 +355,8 @@ class BottlesInBinEvaluator:
 
         rel_world = bottle_centers - bin_pos[:, None, :]
         rot_world_from_local = _quat_to_rotmat_batch(bin_quat)
+        # The bin's opening points along local +Z, even when it lies on its side.
+        bin_upright_z = np.clip(rot_world_from_local[:, 2, 2], -1.0, 1.0)
         rel_local = np.einsum("bij,bnj->bni", np.swapaxes(rot_world_from_local, 1, 2), rel_world)
 
         radial_xy = np.linalg.norm(rel_local[..., :2], axis=-1)
@@ -365,6 +370,7 @@ class BottlesInBinEvaluator:
             (radial_margin >= 0.0)
             & (lower_height_margin >= 0.0)
             & (upper_height_margin >= 0.0)
+            & (bin_upright_z[:, None] >= self.bin_upright_z_min)
         )
 
         num_bottles_in_bin = in_bin_mask.sum(axis=1).astype(np.int32)
@@ -394,6 +400,7 @@ class BottlesInBinEvaluator:
             "bottle_center_offsets": self._bottle_center_offsets.copy(),
             "bottle_reaches": self._bottle_reaches.copy(),
             "success_count": self.success_count,
+            "bin_upright_z": bin_upright_z,
             "bin_apothem": self._bin_apothem,
             "bin_floor_z": self._bin_floor_z,
             "bin_top_z": self._bin_top_z,

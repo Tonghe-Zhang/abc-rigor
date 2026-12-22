@@ -722,6 +722,8 @@ a height cap based on the bottle's own collision reach. A bin tilted more than
 falls inside the tipped volume. The `bin_upright_z` metric is the vertical
 component of the bin's opening axis. To reproduce the earlier geometry-only
 score, set the evaluator option `bin_upright_z_min` to `-1`.
+`throw_plastic_bottles_in_bin` has its own evaluator for its own bin and applies
+the same rule, metric and option.
 
 (Until August 2026,
 `put_bottles` selected a separate scene that `eval_policy.py` built itself —
