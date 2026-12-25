@@ -60,6 +60,24 @@ PLUGINS_ENV = "ABC_SIM_PLUGINS"
 SceneBuilder = Callable[[int, Mapping[str, Any]], "str | mujoco.MjSpec | mujoco.MjModel"]
 
 
+def robot_hardware_metadata(model: mujoco.MjModel, physical_gripper: str) -> dict[str, Any]:
+    """Record the realized robot's actuator calibration independently of its cameras."""
+    if physical_gripper not in ("crank", "linear"):
+        raise ValueError(f"Unknown physical gripper: {physical_gripper!r}")
+    actuators = {}
+    for index in range(model.nu):
+        actuator = model.actuator(index)
+        if actuator.name.startswith(("left_", "right_")):
+            actuators[actuator.name] = {
+                "gain": float(actuator.gainprm[0]),
+                "bias": actuator.biasprm[:3].tolist(),
+                "gear": actuator.gear.tolist(),
+                "force_range": actuator.forcerange.tolist(),
+                "control_range": actuator.ctrlrange.tolist(),
+            }
+    return {"physical_gripper": physical_gripper, "actuators": actuators}
+
+
 @runtime_checkable
 class SimEnvSurface(Protocol):
     """What callers (deploy-anything, one-model RL, eval scripts) use of an abc_sim env.
@@ -72,6 +90,11 @@ class SimEnvSurface(Protocol):
     model: mujoco.MjModel
     data: mujoco.MjData
 
+    @property
+    def task_runtime(self) -> Any | None:
+        """Optional task-owned interaction and observation state."""
+        ...
+
     def reset(self, seed: int | None = None, options: dict | None = None, randomize: bool = True): ...
 
     def step(self, action, render_obs: bool = True): ...
@@ -83,6 +106,14 @@ class SimEnvSurface(Protocol):
     def get_state(self): ...
 
     def forget_arm_state(self) -> None: ...
+
+    def hardware_metadata(self) -> dict[str, Any]:
+        """Return realized physical hardware and actuator calibration."""
+        ...
+
+    def physics_profile_metadata(self) -> dict[str, Any] | None:
+        """Return the explicitly applied contact profile, or None for native physics."""
+        ...
 
     def close(self) -> None: ...
 
@@ -102,6 +133,7 @@ class ExternalTask:
     physics_defaults: Mapping[str, Any] = field(default_factory=dict)
     assets: tuple[AssetPack, ...] = ()
     description: str = ""
+    provides_task_evaluation: bool = False
 
     def __post_init__(self) -> None:
         modes = [m for m in ("scene_xml", "scene_builder", "env_factory") if getattr(self, m) is not None]
@@ -111,6 +143,8 @@ class ExternalTask:
         if self.randomizer is not None and self.scene_xml is None:
             raise ValueError(f"external task {self.env_task!r}: randomizer is for scene_xml tasks (a scene_builder "
                              "is its own randomizer)")
+        if self.provides_task_evaluation and self.env_factory is None:
+            raise ValueError("provides_task_evaluation requires an env_factory owning its evaluator")
         self.specs = tuple(self.specs)
         for spec in self.specs:
             if spec.env_task != self.env_task:

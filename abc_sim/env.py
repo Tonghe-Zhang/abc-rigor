@@ -408,8 +408,9 @@ class MuJoCoYAMEnv(gym.Env):
         self._step_updates = progress_runtime or bool(
             getattr(source, "requires_step_updates", False)
         )
-        self._step_requires_position_refresh = self._step_updates and hasattr(
-            source, "evaluate_model_data"
+        self._step_requires_position_refresh = self._step_updates and (
+            hasattr(source, "evaluate_model_data")
+            and getattr(source, "requires_position_refresh", True)
         )
         self._step_update_interval = (
             self._control_decimation
@@ -721,11 +722,11 @@ class MuJoCoYAMEnv(gym.Env):
                 )
                 if active_joints is not None:
                     source.set_active_object_joints(active_joints)
-            if self._step_updates:
-                self._update_step_task_eval()
             if self._physics_evaluator is not None:
                 self._physics_evaluator.after_reset(self.model, self.data)
                 self._physics_observer = self._physics_evaluator.after_physics_step
+            if self._step_updates:
+                self._update_step_task_eval()
         self._sync_prompt_from_task_runtime()
 
         self.cur_step = 0
@@ -843,6 +844,7 @@ class MuJoCoYAMEnv(gym.Env):
         terminated = bool(
             (self.terminate_on_success and task_success)
             or (self.terminate_on_failure and task_failed)
+            or info.get("task_eval", {}).get("task_terminated", False)
         )
         info["task_failed"] = task_failed
         info["terminate_on_failure"] = self.terminate_on_failure
@@ -871,6 +873,12 @@ class MuJoCoYAMEnv(gym.Env):
     def physics_profile_metadata(self) -> dict[str, Any] | None:
         """Return the physics condition to store alongside scene XML and state."""
         return None if self.physics_profile is None else self.physics_profile.to_dict()
+
+    def hardware_metadata(self) -> dict[str, Any]:
+        """Return the native crank hardware and its live actuator calibration."""
+        from abc_sim.plugins import robot_hardware_metadata
+
+        return robot_hardware_metadata(self.model, "crank")
 
     def close(self):
         self._close_camera_backend()
@@ -999,6 +1007,11 @@ class MuJoCoYAMEnv(gym.Env):
             dtype=np.float32,
         )
 
+    @property
+    def task_runtime(self):
+        """Task-owned interaction and observation state, when present."""
+        return self._task_runtime
+
     def get_state(self) -> np.ndarray:
         """Return the current 14D policy-space state from MuJoCo qpos."""
         return self.project_state_from_qpos(self.data.qpos)
@@ -1074,7 +1087,7 @@ class MuJoCoYAMEnv(gym.Env):
             return self._physics_evaluator.evaluate_model_data(self.model, self.data)
         evaluate_model_data = getattr(source, "evaluate_model_data", None)
         if evaluate_model_data is not None:
-            if not self._step_updates:
+            if not self._step_updates and getattr(source, "requires_position_refresh", True):
                 # Contact-based tasks still need current state when explicitly
                 # scored, without refreshing after every physics integration.
                 mujoco.mj_fwdPosition(self.model, self.data)

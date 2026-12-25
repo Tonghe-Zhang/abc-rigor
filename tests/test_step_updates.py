@@ -8,7 +8,6 @@ import mujoco
 import numpy as np
 
 from abc_sim.env import MuJoCoYAMEnv
-from abc_sim.task_eval.ball_tray import BallTrayBalancingEvaluator
 
 
 class StepUpdatesTest(unittest.TestCase):
@@ -51,7 +50,7 @@ class StepUpdatesTest(unittest.TestCase):
     def test_control_rate_scoring_includes_the_final_partial_step(self):
         env = self.make_env(
             requires_updates=True,
-            control_rate=BallTrayBalancingEvaluator.evaluate_at_control_rate,
+            control_rate=True,
         )
         times = []
 
