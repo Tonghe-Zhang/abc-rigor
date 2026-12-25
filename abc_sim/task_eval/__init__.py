@@ -18,6 +18,7 @@ from abc_sim.task_eval.lego_blocks import LegoBlocksSortingEvaluator
 from abc_sim.task_eval.mug_tree import MugOnRackEvaluator
 from abc_sim.task_eval.mug_tree_v2 import MugOnRackV2Evaluator
 from abc_sim.task_eval.multi_drawer import MultiDrawerSearchTargetInBinEvaluator
+from abc_sim.task_eval.shell_game import ShellGameEvaluator
 from abc_sim.task_eval.mugs import MugFlipUprightEvaluator
 from abc_sim.task_eval.nuts_bolts import NutsBoltsSortingEvaluator
 from abc_sim.task_eval.pour import PourBeadsInContainerEvaluator
@@ -48,6 +49,7 @@ __all__ = [
     "MugOnRackEvaluator",
     "MugOnRackV2Evaluator",
     "MultiDrawerSearchTargetInBinEvaluator",
+    "ShellGameEvaluator",
     "NutsBoltsSortingEvaluator",
     "PourBeadsInContainerEvaluator",
     "PutRelativeEvaluator",
